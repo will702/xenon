@@ -11,7 +11,15 @@ export type Entry = {
     };
   }[];
 };
-export type Run = { tool: { driver: { name: string } }; results: Entry[] };
+/** `rules`, `artifacts` and `invocations` say what a scan covered, not only what it found. */
+export type Run = {
+  tool: { driver: { name: string; rules?: { id: string }[] } };
+  artifacts?: { location: { uri: string } }[];
+  invocations?: { executionSuccessful: boolean }[];
+  results: Entry[];
+};
+/** Keeps an upload under its size limit. What is cut counts as not proven. */
+const most = 2000;
 const clip = (s: unknown, max: number) =>
   String(s ?? "")
     .replace(/[\x00-\x1f\u202a-\u202e]/g, " ")
@@ -72,6 +80,8 @@ type RawResult = {
 };
 type Raw = {
   tool?: { driver?: { rules?: { id?: string; shortDescription?: { text?: string } }[] } };
+  artifacts?: { location?: { uri?: string } }[];
+  invocations?: { executionSuccessful?: boolean }[];
   results?: RawResult[];
 };
 const sarif =
@@ -86,8 +96,22 @@ const sarif =
       ]),
     );
     const place = (r: RawResult) => r.locations?.[0]?.physicalLocation;
+    const ids = [...rules.keys()].map((id) => clip(id, 160)).filter(Boolean);
+    const files = (run.artifacts ?? []).map((a) => uri(a.location?.uri)).filter(Boolean);
+    const ended = (run.invocations ?? []).flatMap(({ executionSuccessful }) =>
+      typeof executionSuccessful === "boolean" ? [{ executionSuccessful }] : [],
+    );
     return {
-      tool: { driver: { name: tool } },
+      tool: {
+        driver: {
+          name: tool,
+          ...(ids.length ? { rules: ids.slice(0, most).map((id) => ({ id })) } : {}),
+        },
+      },
+      ...(files.length
+        ? { artifacts: files.slice(0, most).map((f) => ({ location: { uri: f } })) }
+        : {}),
+      ...(ended.length ? { invocations: ended } : {}),
       results: (run.results ?? []).flatMap((r) => {
         const row = entry(
           clip(r.ruleId, 160),
@@ -109,7 +133,8 @@ const npmAudit = (out: string): Run => {
     >;
   };
   return {
-    tool: { driver: { name: "npm-audit" } },
+    tool: { driver: { name: "npm-audit", rules: [{ id: "npm-audit" }] } },
+    artifacts: [{ location: { uri: "package.json" } }],
     results: Object.values(data.vulnerabilities ?? {}).flatMap((v) => {
       const advisories = (v.via ?? []).filter((a) => typeof a === "object");
       const title =
@@ -186,10 +211,17 @@ export function toSarif(runs: Run[]) {
   const kept = all.slice(0, 200);
   const report = {
     version: "2.1.0",
-    runs: runs.map((run) => ({
-      ...run,
-      results: kept.filter((k) => k.run === run).map((k) => k.result),
-    })),
+    runs: runs.map(({ tool, artifacts, ...run }, i) => {
+      const results = kept.filter((k) => k.run === runs[i]).map((k) => k.result);
+      // A dropped result would look fixed, so such a run proves no coverage.
+      const whole = results.length === runs[i].results.length;
+      return {
+        ...run,
+        tool: whole ? tool : { driver: { name: tool.driver.name } },
+        ...(whole && artifacts ? { artifacts } : {}),
+        results,
+      };
+    }),
   };
   return { report, dropped: all.length - kept.length };
 }

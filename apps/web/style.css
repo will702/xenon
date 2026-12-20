@@ -3042,9 +3042,8 @@ textarea:focus {
 }
 
 .xe-empty-stage {
-  border-radius: var(--xe-radius-panel);
-  background: var(--xe-surface-1);
-  box-shadow: var(--xe-rim-light);
+  border-radius: 16px;
+  background: #0f1422;
   padding: var(--xe-space-12) var(--xe-space-6);
   text-align: center;
   color: var(--xe-ink-secondary);
@@ -3968,25 +3967,28 @@ textarea:focus {
 }
 
 .xe-verify-band {
-  padding: var(--xe-space-5);
-  border-radius: var(--xe-radius-card);
-  background: var(--xe-surface-1);
-  box-shadow: var(--xe-rim-light);
+  padding: 20px 22px;
+  border-radius: 16px;
+  background: #0f1422;
 }
 
 .xe-diff-summary {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--xe-space-4);
+  gap: 14px;
 }
 
 .xe-diff-card {
-  padding: var(--xe-space-5);
-  border-radius: var(--xe-radius-card);
-  background: var(--xe-surface-1);
-  box-shadow: var(--xe-rim-light), var(--xe-shadow-card);
+  padding: 20px;
+  border-radius: 16px;
+  background: #0f1422;
   display: grid;
   gap: var(--xe-space-2);
+  transition: background-color 180ms var(--xe-ease);
+}
+
+.xe-diff-card:hover {
+  background: #141c2e;
 }
 
 .xe-diff-label {
@@ -4046,10 +4048,9 @@ textarea:focus {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--xe-space-5);
-  padding: var(--xe-space-6);
-  border-radius: var(--xe-radius-panel);
-  background: var(--xe-surface-1);
-  box-shadow: var(--xe-rim-light), var(--xe-shadow-card);
+  padding: 24px;
+  border-radius: 16px;
+  background: #0f1422;
 }
 
 .verdict > div {
@@ -4085,10 +4086,9 @@ textarea:focus {
 }
 
 .receipt {
-  padding: var(--xe-space-6);
-  border-radius: var(--xe-radius-panel);
-  background: var(--xe-surface-1);
-  box-shadow: var(--xe-rim-light), var(--xe-shadow-card);
+  padding: 24px;
+  border-radius: 16px;
+  background: #0f1422;
   display: grid;
   gap: var(--xe-space-3);
 }
@@ -4108,10 +4108,9 @@ textarea:focus {
 }
 
 .xe-audit-ledger {
-  padding: var(--xe-space-6);
-  border-radius: var(--xe-radius-panel);
-  background: var(--xe-surface-1);
-  box-shadow: var(--xe-rim-light), var(--xe-shadow-card);
+  padding: 24px;
+  border-radius: 16px;
+  background: #0f1422;
 }
 
 .chain li {
@@ -4146,50 +4145,179 @@ textarea:focus {
   font-size: 12.5px;
 }
 
-/* Connect CLI & MCP */
+/* Connect CLI, MCP, Account, Runners & Engine (Borderless Matte Tonal) */
 .xe-cli-layout {
   display: grid;
   grid-template-columns: 0.88fr 1.12fr;
-  gap: var(--xe-space-6);
+  gap: 18px;
   align-items: start;
 }
 
+.xe-connect-card,
 .xe-cli-intro {
-  padding: var(--xe-space-6);
-  border-radius: var(--xe-radius-panel);
-  background: var(--xe-surface-1);
-  box-shadow: var(--xe-rim-light), var(--xe-shadow-card);
+  padding: 24px;
+  border-radius: 16px;
+  background: #0f1422;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--xe-space-4);
+  gap: 14px;
 }
 
+.xe-connect-card p,
 .xe-cli-intro p {
   color: var(--xe-ink-secondary);
   font-size: 14px;
+  max-width: 64ch;
 }
 
-.xe-engine-note {
+.xe-connect-card h3 {
+  margin-top: 8px;
+  font-size: 16px;
+}
+
+.xe-connect-card > form,
+.xe-connect-card > .workspaces,
+.xe-connect-card > .tests,
+.xe-connect-card > .job,
+.xe-connect-card > details,
+.xe-connect-card > .code {
   width: 100%;
-  padding-top: var(--xe-space-4);
-  border-top: 1px solid var(--xe-divider);
+}
+
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  max-width: 44rem;
+}
+
+.inline-form label {
+  flex: 1 1 16rem;
+}
+
+.engine-form {
   display: grid;
-  gap: var(--xe-space-3);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  max-width: 46rem;
+}
+
+.engine-form .wide-field {
+  grid-column: 1 / -1;
+}
+
+.engine-form .check {
+  display: flex;
+  align-items: start;
+  gap: 10px;
+  font-size: 13.5px;
+  color: var(--xe-ink-secondary);
+}
+
+.engine-form .check input {
+  width: auto;
+  min-height: 0;
+  margin-top: 3px;
+  accent-color: var(--xe-accent);
+}
+
+.engine-form .button {
+  justify-self: start;
+}
+
+.workspaces {
+  display: grid;
+  gap: 8px;
+  max-width: 44rem;
+}
+
+.workspaces li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: #0a0e18;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  transition: background-color 160ms var(--xe-ease);
+}
+
+.workspaces li:hover {
+  background: #141c2e;
+}
+
+.tests {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  max-width: 46rem;
+}
+
+.tests > div {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #0a0e18;
+  display: grid;
+  gap: 4px;
+}
+
+.tests dt {
+  font-size: 12px;
+  color: var(--xe-ink-muted);
+}
+
+.tests dd {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--xe-ink);
+}
+
+.job,
+.xe-connect-card details {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #0a0e18;
+  display: grid;
+  gap: 10px;
+}
+
+.xe-connect-card summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--xe-ink);
+}
+
+.xe-connect-card details ul {
+  display: grid;
+  gap: 6px;
+  padding-left: 4px;
+  font-size: 13.5px;
+  color: var(--xe-ink-secondary);
 }
 
 .xe-terminal-stack {
   display: flex;
   flex-direction: column;
-  gap: var(--xe-space-4);
+  gap: 16px;
 }
 
 .code {
   width: 100%;
-  border-radius: var(--xe-radius-card);
+  border-radius: 14px;
   background: var(--xe-void);
   box-shadow: var(--xe-rim-light), var(--xe-shadow-card);
   overflow: hidden;
+}
+
+.console .code,
+dialog .code {
+  background: #0a0e18;
+  box-shadow: none;
 }
 
 .code figcaption {
@@ -4198,9 +4326,13 @@ textarea:focus {
   justify-content: space-between;
   gap: var(--xe-space-2);
   padding: 10px var(--xe-space-4);
-  background: rgba(244, 246, 250, 0.035);
+  background: rgba(244, 246, 250, 0.03);
   font-size: 12.5px;
   color: var(--xe-ink-muted);
+}
+
+.code figcaption .text-button[data-copied="true"] {
+  color: var(--xe-verified);
 }
 
 .code pre {
@@ -4247,9 +4379,16 @@ textarea:focus {
 }
 
 .chat-log article {
-  padding-bottom: var(--xe-space-5);
-  margin-bottom: var(--xe-space-5);
-  border-bottom: 1px solid var(--xe-divider);
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #0a0e18;
+  margin-bottom: 12px;
+}
+
+.chat-log p[data-busy="true"] {
+  display: inline-block;
+  color: var(--xe-ice);
+  animation: xe-busy-pulse 1.4s ease-in-out infinite;
 }
 
 .chat-log article > p {
@@ -4289,26 +4428,30 @@ textarea:focus {
   }
 }
 
-/* Evidence Drawer & Modals */
+/* Evidence Drawer & Modals (Borderless Matte + @starting-style Motion) */
 dialog {
   padding: 0;
   border: 0;
   color: var(--xe-ink);
-  background: var(--xe-surface-solid);
-  box-shadow: var(--xe-rim-light), var(--xe-shadow-dialog);
+  background: #0f1422;
+  box-shadow: 0 28px 64px -18px rgba(0, 0, 0, 0.88);
   overflow: auto;
+  transition:
+    opacity 220ms var(--xe-ease),
+    transform 260ms var(--xe-ease);
 }
 
 dialog::backdrop {
-  background: rgba(4, 6, 12, 0.76);
+  background: rgba(4, 6, 12, 0.78);
   backdrop-filter: blur(8px);
+  transition: opacity 220ms var(--xe-ease);
 }
 
 dialog.xe-modal {
   margin: auto;
   width: min(580px, calc(100vw - 24px));
   max-height: calc(100dvh - 32px);
-  border-radius: var(--xe-radius-panel);
+  border-radius: 18px;
 }
 
 dialog.xe-drawer {
@@ -4317,18 +4460,44 @@ dialog.xe-drawer {
   height: 100dvh;
   max-height: 100dvh;
   border-radius: 0;
-  animation: xe-drawer-in 280ms var(--xe-ease);
 }
 
-@keyframes xe-drawer-in {
-  from {
-    transform: translateX(32px);
+@starting-style {
+  dialog.xe-modal[open] {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+
+  dialog.xe-drawer[open] {
+    opacity: 0;
+    transform: translateX(30px);
+  }
+
+  dialog[open]::backdrop {
     opacity: 0;
   }
-  to {
-    transform: translateX(0);
-    opacity: 1;
+
+  .chat {
+    opacity: 0;
+    transform: translateX(24px);
   }
+
+  details[open] > *:not(summary) {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.chat {
+  transition:
+    opacity 220ms var(--xe-ease),
+    transform 260ms var(--xe-ease);
+}
+
+details[open] > *:not(summary) {
+  transition:
+    opacity 220ms var(--xe-ease),
+    transform 220ms var(--xe-ease);
 }
 
 .sheet {
@@ -4387,8 +4556,7 @@ dialog.xe-drawer {
 .xe-drawer-section {
   display: grid;
   gap: var(--xe-space-3);
-  padding-top: var(--xe-space-4);
-  border-top: 1px solid var(--xe-divider);
+  padding-top: var(--xe-space-3);
 }
 
 .xe-boundary-split {
@@ -4662,6 +4830,76 @@ dialog.xe-drawer {
   .xe-kv-list > div {
     grid-template-columns: 5.5rem minmax(0, 1fr);
   }
+
+  .engine-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ==========================================================================
+   Complete CSP-Safe Motion System (View Transitions, Page Enter, Busy Sweep)
+   ========================================================================== */
+
+.console > main {
+  animation: xe-page-enter 220ms var(--xe-ease);
+}
+
+@keyframes xe-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.console .bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.console[data-busy="true"] .bar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(56, 189, 248, 0.9) 50%,
+    transparent 100%
+  );
+  animation: xe-busy-sweep 1.2s var(--xe-ease) infinite;
+  pointer-events: none;
+}
+
+@keyframes xe-busy-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes xe-busy-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -4676,6 +4914,11 @@ dialog.xe-drawer {
   *::after {
     animation: none !important;
     transition-duration: 0.01ms !important;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
   }
 
   .xe-scroll-scale,

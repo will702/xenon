@@ -14,7 +14,21 @@ export type Sync = (
   input?: object,
   target?: Page,
 ) => Promise<boolean>;
-export type Ledger = { entries: Entry[]; check?: Check };
+export type Ledger = {
+  entries: Entry[];
+  check?: Check;
+  /** The whole answer, for download. */
+  file: object;
+  /** This server publishes checkpoints. */
+  publishes: boolean;
+  checkpoint?: {
+    n: number;
+    created: string;
+    version: number;
+    url: string | null;
+    log: object | null;
+  };
+};
 
 const CONSOLE_ALIASES: Record<string, Page> = {
   overview: "review",
@@ -57,7 +71,7 @@ export const cleanCopy = (value: string) =>
     .replace(/\s+\/\s+/g, " / ")
     .trim();
 
-async function request(path: string, body?: object) {
+export async function request(path: string, body?: object) {
   const res = await fetch("/api/" + path, {
     method: body ? "POST" : "GET",
     headers: { "content-type": "application/json" },
@@ -73,13 +87,19 @@ export const api = (path: string, body?: object) =>
   request(path, body) as unknown as Promise<View & { key: string }>;
 
 export async function loadLedger(): Promise<Ledger> {
-  const { entries, state } = (await request("proof")) as unknown as {
-    entries: Entry[];
+  const file = (await request("proof")) as unknown as Omit<
+    Ledger,
+    "file" | "check"
+  > & {
     state: string;
   };
+  const { entries, state, publishes } = file;
   // Browsers only offer hashing on HTTPS and localhost.
   return {
     entries,
+    file,
+    publishes,
+    checkpoint: file.checkpoint ?? undefined,
     check: globalThis.crypto?.subtle
       ? await verifyChain(entries, state)
       : undefined,

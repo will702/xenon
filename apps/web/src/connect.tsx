@@ -1,19 +1,28 @@
+import { useRef } from "react";
+import type { View } from "../../../packages/shared/state.ts";
 import type { Sync } from "./lib.ts";
 import { Code } from "./parts.tsx";
+import { Account } from "./account.tsx";
+import { Engine } from "./engine.tsx";
+import { Runners } from "./runners.tsx";
+import { useStaggerEntrance } from "./motion.ts";
 
 export function Connect({
-  ai,
+  state,
   secret,
   busy,
   sync,
 }: {
-  ai: boolean;
+  state: View;
   secret: string;
   busy: string;
   sync: Sync;
 }) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  useStaggerEntrance(rootRef, ".xe-connect-card, .xe-terminal-stack > .code", "connect");
+
   return (
-    <div className="xe-stack">
+    <div ref={rootRef} className="xe-stack">
       <div className="page-head">
         <h1>Connect</h1>
         <p>
@@ -23,7 +32,7 @@ export function Connect({
       </div>
 
       <div className="xe-cli-layout">
-        <section className="xe-cli-intro" aria-labelledby="key-title">
+        <section className="xe-connect-card" aria-labelledby="key-title">
           <h2 id="key-title">Client key</h2>
           <p>Creating a key replaces the previous one right away.</p>
           <p className="xe-spec-line">
@@ -45,24 +54,6 @@ export function Connect({
               Create key
             </button>
           )}
-
-          <div className="xe-engine-note">
-            <h3 id="engine-title">Analysis engine</h3>
-            {ai ? (
-              <p>Gemini is connected on this server.</p>
-            ) : (
-              <>
-                <p>
-                  This server uses fixed local rules. Add a Gemini key to{" "}
-                  <code>.dev.vars</code> (Wrangler) or <code>.env</code>{" "}
-                  (Docker) and restart to turn on the agent and chat.
-                </p>
-                <Code title="Settings">
-                  {"GEMINI_API_KEY=your-key\nGEMINI_MODEL=gemini-2.5-flash"}
-                </Code>
-              </>
-            )}
-          </div>
         </section>
 
         <div className="xe-terminal-stack">
@@ -89,6 +80,10 @@ node apps/cli/main.ts analyze`}
           </Code>
         </div>
       </div>
+
+      <Account state={state} sync={sync} />
+      {state.accounts && <Runners state={state} busy={!!busy} sync={sync} />}
+      <Engine state={state} busy={busy} sync={sync} />
     </div>
   );
 }

@@ -1,20 +1,35 @@
-# Xenon Design System (v2.1: Optical Collimator)
+# Xenon design
 
-Canonical specification: `DESIGN_SYSTEM.md` and `apps/web/src/styles/tokens.css`.
+Source of truth: `apps/web/style.css`. This file explains the choices.
 
-## Physical Concept & Surface Language
+## Idea
 
-An Optical Collimator powered by Xenon (Xe-54) arc light paired with deterministic SHA-256 interferogram seals (`apps/web/src/seal.tsx`). Surfaces use **borderless tonal elevation** (`#090B10` canvas -> `#0F131B` well -> `#141A24` panel -> `#1B2331` elevated focus) with subtle top specular sheen, zero 4-sided wireframe boxes, and sparse single-edge row dividers.
+Security printing. Banknotes use fine rosettes (guilloche) because they are hard to alter unnoticed. Xenon draws one for each log entry from that entry's SHA-256 hash, so an edited record looks different. `src/seal.tsx` reads every parameter from the hash. Never draw a decorative seal from made-up data.
 
-## Locked Typography (100% Self-Hosted)
+## Color
 
-- **Display:** `Rethink Sans Variable` (`@fontsource-variable/rethink-sans`, upright + `wght-italic.css`)
-- **UI, Tables, Paths, Hashes & Terminals:** `Manrope Variable` (`@fontsource-variable/manrope`, `tabular-nums`, clean open-zero numerals)
+| Token | Use |
+|---|---|
+| `--press` #111211 | Page |
+| `--plate` #1b1d1b | Cards and panels |
+| `--fill`, `--fill-strong` | Inputs, quiet buttons, chips and hover. Translucent paper, so they work on any surface |
+| `--paper` #ece9e0 | Text, primary buttons, and full sections that show the human side |
+| `--soft` #aeb0a7 | Secondary text |
+| `--verdigris` #67c3ab | Verified hashes only (and the text caret) |
+| `--rust` #f0886e | Critical findings, errors, broken seals |
+| `--ochre` #dcb45c | Warnings |
 
-## Hard Anti-Slop Bans
+## Type
 
-- Zero 4-sided `1px solid` wireframe boxes on buttons, navbar controls, chips, or cards.
-- Zero `01 / 02 / 03 / 04` step numbering, numbered rails, or `STAGE 01` stamps.
-- Zero all-caps monospace badge spam above headings.
-- Zero dark-on-dark low-contrast monumental typography.
-- Zero inline `style` attributes, zero `data:` URIs, zero circular glowing status dots, zero purple gradients, and zero em-dashes, en-dashes, or middle-dots in rendered UI.
+Source Serif 4 for page titles, landing headings and summaries, Geist for everything inside the workspace, including card and section headings, JetBrains Mono for hashes, IDs, paths and code only.
+
+## Rules
+
+- Separate with space first, then a change of surface. No outlines on cards, inputs or buttons, and no lines between rows. A drawn line must mean something: a link between two seals, or the drop area.
+- Corners: 20px for cards, 10px for controls, full round for chips and counts. Never put a card inside a card.
+- Severity and status are tinted chips that always carry a word, never color alone.
+- One primary button per task area.
+- Show hidden data as a solid bar that contains blanks, never the hidden text.
+- State limits in plain words next to the claim they limit. No invented customers, quotes or numbers.
+- The hero seal turning into place is the only large motion, and it stops under reduced motion.
+- Everything is self-hosted. The content security policy allows `'self'` only, so no inline fonts or scripts.

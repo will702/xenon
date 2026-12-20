@@ -1,13 +1,15 @@
 import { z } from "zod";
-import { compare, type Finding } from "../reports/index.ts";
+import { compare, redact, type Finding } from "../reports/index.ts";
 import { attempt, refuse, session, type Context } from "./tools.ts";
-import { loop, type Settings, type Usage } from "./loop.ts";
+import { credit, loop, type Engine, type Usage } from "./loop.ts";
 export type Message = {
   id: string;
   question: string;
   answer: string;
   cites: string[];
   created: string;
+  mode?: string;
+  model?: string;
   usage?: Usage;
 };
 const tool = {
@@ -15,13 +17,13 @@ const tool = {
   description:
     "Deliver the answer in English. Cite every finding ID it relies on; each cited ID must have been retrieved with evidence.",
   parameters: {
-    type: "OBJECT",
+    type: "object",
     properties: {
       text: {
-        type: "STRING",
+        type: "string",
         description: "English plain text, max 2000 characters.",
       },
-      cites: { type: "ARRAY", items: { type: "STRING" } },
+      cites: { type: "array", items: { type: "string" } },
     },
     required: ["text"],
   },
@@ -39,7 +41,7 @@ export async function ask(
   question: string,
   history: Message[],
   findings: Finding[],
-  env: Settings,
+  engine: Engine,
   { demo = false, prior, after }: Partial<Omit<Context, "findings">> = {},
 ): Promise<Message> {
   const start = Date.now(),
@@ -71,12 +73,13 @@ export async function ask(
     return { ok: true };
   });
   const out = await loop({
-    env,
+    engine,
+    actor: "agent:ask",
     system,
     prompt: s.names.hide(question),
     history: history.slice(-6).flatMap((m) => [
-      { role: "user", parts: [{ text: s.names.hide(m.question) }] },
-      { role: "model", parts: [{ text: s.names.hide(m.answer) }] },
+      { role: "user" as const, text: s.names.hide(m.question) },
+      { role: "assistant" as const, text: s.names.hide(m.answer) },
     ]),
     tools: [...s.tools, tool],
     run,
@@ -84,14 +87,15 @@ export async function ask(
     turns: 6,
     ms: 45000,
   });
-  if (!answer) throw Error("incomplete");
+  if (!answer) throw out.error ?? Error("incomplete");
   usage = out.usage;
   return {
     id: crypto.randomUUID(),
-    question,
+    question: redact(question),
     answer: answer.text,
     cites: answer.cites,
     created: new Date().toISOString(),
     usage,
+    ...credit(engine),
   };
 }

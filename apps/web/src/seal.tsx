@@ -13,7 +13,7 @@ function bands(hash: string, fine: boolean) {
       petals = (fine ? 7 : 4) + (at(1) % (fine ? 12 : 6)),
       ripple = petals * (2 + (at(2) % 2)),
       weight = 0.16 + (at(3) / 255) * 0.3,
-      copies = fine ? 6 + (at(4) % 4) : 2,
+      copies = fine ? 4 + (at(4) % 3) : 2,
       turn = (at(5) / 255) * Math.PI * 2,
       steps = fine ? 360 : 90,
       middle = outer - depth / 2;
@@ -49,20 +49,6 @@ export const Seal = memo(function Seal({
   label?: string;
 }) {
   const paths = useMemo(() => bands(hash, large), [hash, large]);
-  // A SHA-256 hash is 256 bits: one bit per cell of a 16 by 16 grid.
-  const cells = useMemo(
-    () =>
-      large
-        ? bytes(hash).flatMap((v, i) =>
-            Array.from({ length: 8 }, (_, bit) => ({
-              on: (v >> (7 - bit)) & 1,
-              x: (i % 2) * 8 + bit,
-              y: Math.floor(i / 2),
-            })),
-          )
-        : [],
-    [hash, large],
-  );
   return (
     <svg
       className={large ? "seal seal-large" : "seal"}
@@ -74,19 +60,6 @@ export const Seal = memo(function Seal({
       {paths.map((d, i) => (
         <path key={i + d.slice(0, 24)} className={"band band-" + i} d={d} />
       ))}
-      {cells.map(({ on, x, y }) =>
-        on && x + y * 0.35 < 10 ? (
-          <rect
-            key={x + "-" + y}
-            className="bit"
-            x={-100 + x * 12.5}
-            y={-100 + y * 12.5}
-            width="12.6"
-            height="12.6"
-            fillOpacity={Math.max(0, 1 - (x + y * 0.35) / 10).toFixed(2)}
-          />
-        ) : null,
-      )}
     </svg>
   );
 });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Finding } from "../reports/index.ts";
+import { redact, type Finding } from "../reports/index.ts";
 import { categories, cwes, knowledge } from "./knowledge.ts";
 import {
   attempt,
@@ -8,8 +8,8 @@ import {
   session,
   type Context,
 } from "./tools.ts";
-import { loop, type Settings, type Usage } from "./loop.ts";
-export type { Context, Settings, Usage };
+import { credit, loop, type Engine, type Usage } from "./loop.ts";
+export type { Context, Engine, Usage };
 export type Confidence = "high" | "medium" | "low";
 export type Draft = {
   id: string;
@@ -24,6 +24,7 @@ export type Draft = {
 export type Run = {
   id?: string;
   mode: string;
+  model?: string;
   goal: string;
   trace: string[];
   drafts: Draft[];
@@ -31,6 +32,7 @@ export type Run = {
   summary?: string;
   usage?: Usage;
   truncated?: boolean;
+  stopped?: string;
   duration: number;
 };
 const playbooks: Record<string, string[]> = {
@@ -92,36 +94,36 @@ const tools = {
     description:
       "Submit remediation proposals for human web review. Every ID must have been retrieved with evidence.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
         items: {
-          type: "ARRAY",
+          type: "array",
           items: {
-            type: "OBJECT",
+            type: "object",
             properties: {
-              id: field("STRING", "Finding ID."),
+              id: field("string", "Finding ID."),
               owner: field(
-                "STRING",
+                "string",
                 "Responsible team or role, English, max 60 characters.",
               ),
               action: field(
-                "STRING",
+                "string",
                 "Specific remediation step, English, max 450 characters.",
               ),
               check: field(
-                "STRING",
+                "string",
                 "Acceptance test a developer can run, English, max 450 characters.",
               ),
               why: field(
-                "STRING",
+                "string",
                 "Priority rationale from the evidence, English, max 350 characters.",
               ),
-              category: field("STRING", "OWASP code.", {
+              category: field("string", "OWASP code.", {
                 enum: [...categories],
               }),
-              cwe: field("STRING", "One of the listed CWE IDs, or omit."),
+              cwe: field("string", "One of the listed CWE IDs, or omit."),
               confidence: field(
-                "STRING",
+                "string",
                 "How sure you are that the finding is real and the action fits.",
                 { enum: ["high", "medium", "low"] },
               ),
@@ -138,10 +140,10 @@ const tools = {
     description:
       "Record findings that need no ticket now, with one shared English reason. This is a note, not a decision.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
-        ids: { type: "ARRAY", items: { type: "STRING" } },
-        reason: field("STRING", "English, max 300 characters."),
+        ids: { type: "array", items: { type: "string" } },
+        reason: field("string", "English, max 300 characters."),
       },
       required: ["ids", "reason"],
     },
@@ -151,9 +153,9 @@ const tools = {
     description:
       "End the analysis with a short English summary of the release risk.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
-        summary: field("STRING", "English, max 400 characters."),
+        summary: field("string", "English, max 400 characters."),
       },
       required: ["summary"],
     },
@@ -179,7 +181,7 @@ const system = (demo: boolean, max: number, expected: number) =>
 export async function analyze(
   findings: Finding[],
   goal: string,
-  env: Settings,
+  engine: Engine | undefined,
   {
     demo = false,
     prior,
@@ -197,7 +199,7 @@ export async function analyze(
     deferred: Run["deferred"] = [],
     summary: string | undefined,
     usage: Usage | undefined,
-    truncated = false,
+    stopped: string | undefined,
     finished = false;
   const run = attempt((name, args) => {
     if (name === "propose") {
@@ -264,7 +266,7 @@ export async function analyze(
     }
     return s.call(name, args);
   });
-  const local = !env.GEMINI_API_KEY || !findings.length;
+  const local = !engine || !findings.length;
   if (local) {
     const top = findings.slice(0, maxProposals);
     const steps: [string, unknown][] = [
@@ -292,7 +294,8 @@ export async function analyze(
     }
   } else {
     const out = await loop({
-      env,
+      engine,
+      actor: "agent:triage",
       system: system(demo, maxProposals, expected),
       prompt: "Goal: " + s.names.hide(goal),
       tools: [...s.tools, ...Object.values(tools)],
@@ -301,20 +304,20 @@ export async function analyze(
       turns: 12,
       ms: 90000,
     });
-    if (!drafts.length && !deferred.length) throw Error("incomplete");
+    if (!drafts.length && !deferred.length) throw out.error ?? Error("incomplete");
     usage = out.usage;
-    truncated = !out.finished;
+    stopped = out.stopped;
   }
   return {
     id: crypto.randomUUID(),
-    goal,
-    mode: local ? "Local rules" : "Gemini",
+    goal: redact(goal),
+    ...credit(local ? undefined : engine),
     trace: s.trace,
     drafts,
     deferred,
     ...(summary ? { summary } : {}),
     ...(usage ? { usage } : {}),
-    ...(truncated ? { truncated: true } : {}),
+    ...(stopped ? { truncated: true, stopped } : {}),
     duration: Date.now() - start,
   };
 }

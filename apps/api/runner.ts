@@ -1,0 +1,295 @@
+import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
+import { allowed } from "../../packages/policy/index.ts";
+import { authorize, claim, create, finish, prepare, renew, settle, sweep, type Step } from "../../packages/jobs/index.ts";
+import { clean, redactCode } from "../../packages/reports/index.ts";
+import { sha256 } from "../../packages/shared/seal.ts";
+import { site, type Space } from "./account.ts";
+import { isHost } from "../../packages/providers/address.ts";
+import { infraOn, jobsOn, sitesOn } from "./jobs.ts";
+import { change } from "./space.ts";
+import type { Env } from "./index.ts";
+/** Longer than a push may take. After it, the step becomes unknown. */
+const lease = 10 * 60000;
+const refuse = (message: string, status: 400 | 401 | 403 | 409 = 400) =>
+  new HTTPException(status, { message });
+const commit = z.string().regex(/^[0-9a-f]{40}$/);
+const at = z.object({ job: z.string().max(100), n: z.number().int().min(0) });
+/** What a runner can be asked to do so far. */
+const proposal = z.object({
+  action: z.enum(["push", "open-pr", "change-infrastructure"]),
+  repository: z.string().min(1).max(500),
+  environment: z.string().regex(/^[\w-]{0,60}$/).default(""),
+  plan: z.string().min(1).max(50000),
+  base: commit,
+  target: commit,
+});
+const prose = z.string().max(3000).transform(redactCode).optional();
+const fixed = z.object({
+  finding: z.string().min(1).max(100),
+  repository: z.string().min(1).max(500),
+  branch: z.string().max(100).optional(),
+  base: commit,
+  commit: commit.optional(),
+  model: z.string().min(1).max(200),
+  state: z.enum(["test-verified", "patched", "false-positive", "stopped"]),
+  cause: prose, summary: prose, risk: prose, reasons: prose, stopped: prose,
+  /** What each check was, how it went, on which files, and a hash of its full output. */
+  proofs: z.array(z.object({ check: z.string().max(60), ok: z.boolean(), tree: commit, hash: z.string().length(64) })).max(20),
+});
+const reached = z.object({
+  fix: z.string().max(100),
+  state: z.enum(["proposed", "merged", "deployed", "production-verified"]),
+  commit,
+  evidence: z.string().min(1).max(500),
+  host: z.string().max(253).optional(),
+});
+/** What has to be known before a state can be reached. */
+const after: { [state: string]: string } = { merged: "proposed", deployed: "merged", "production-verified": "deployed" };
+const hosted = z.object({ host: z.string().max(253).refine(isHost) });
+const report = hosted.extend({
+  live: commit.optional(),
+  results: z.array(z.object({ check: z.string().max(60), ok: z.boolean().nullable(), detail: z.string().max(500).transform(redactCode) })).max(60),
+});
+/** Proof of ownership is made again at every check, so an older one counts for nothing. */
+const fresh = 3600000;
+/** A runner settles what it asked for, or what a runner that is gone left behind. */
+const mine = "(j.runner=? OR NOT EXISTS(SELECT 1 FROM runners WHERE id=j.runner))";
+const live = z.object({
+  repository: z.string(),
+  domain: z.string(),
+  environment: z.string(),
+  base: commit,
+  target: commit,
+});
+export const runner = new Hono<{ Bindings: Env }>();
+runner.post("/:step", async (c) => {
+  const step = c.req.param("step"),
+    here = site(c);
+  if (!here || !jobsOn(c.env)) throw refuse("This server runs no jobs.");
+  const db = c.env.DB,
+    now = Date.now();
+  const body: unknown = await c.req.json().catch(() => ({}));
+  if (step === "pair") {
+    const { code } = z.object({ code: z.string().max(100) }).parse(body);
+    const found = await db
+      .prepare("DELETE FROM challenges WHERE id=? AND kind LIKE 'runner:%' AND expires>? RETURNING kind,user,space")
+      .bind(await sha256(code), now)
+      .first<{ kind: string; user: string; space: string }>();
+    const row =
+      found &&
+      (await db
+        .prepare("SELECT * FROM spaces WHERE id=? AND owner=?")
+        .bind(found.space, found.user)
+        .first<Space>());
+    if (!row) throw refuse("That pairing code has expired. Make a new one in Connect.", 401);
+    const name = found.kind.slice("runner:".length),
+      id = crypto.randomUUID(),
+      key = "xr_" + crypto.randomUUID() + crypto.randomUUID(),
+      evidence = await sha256(id);
+    const [, saved] = await db.batch([
+      await change(db, row, { json: row.data, event: "Runner paired · " + clean(name), actor: "account", evidence }),
+      db
+        .prepare("INSERT INTO runners(id,space,name,key,created) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM spaces WHERE id=? AND evidence=?)")
+        .bind(id, row.id, name, await sha256(key), now, row.id, evidence),
+    ]);
+    if (!saved.meta.changes) throw refuse("This workspace changed somewhere else. Make a new code.", 409);
+    // The runner keeps these, and from then on trusts no others.
+    const passkeys = await db
+      .prepare("SELECT id,key FROM passkeys WHERE user=? ORDER BY created")
+      .bind(found.user)
+      .all();
+    return c.json({ id, key, user: found.user, space: row.id, rp: here.rp, origin: here.origin, passkeys: passkeys.results });
+  }
+  const bearer = c.req.header("authorization")?.match(/^Bearer (xr_.+)$/)?.[1];
+  const me =
+    bearer &&
+    (await db
+      .prepare("UPDATE runners SET seen=? WHERE key=? AND EXISTS(SELECT 1 FROM spaces WHERE id=runners.space AND owner IS NOT NULL) RETURNING id,space")
+      .bind(now, await sha256(bearer))
+      .first<{ id: string; space: string }>());
+  if (!me) throw refuse("This runner is not paired, or it was revoked.", 401);
+  if (!allowed("runner", step)) throw refuse("A runner cannot do that.", 403);
+  if (step === "propose") {
+    const p = proposal.parse(body);
+    if (p.action === "change-infrastructure" && !infraOn(c.env)) throw refuse("This server changes no infrastructure.", 403);
+    await sweep(db, me.space, now);
+    const job = await create(db, me.space, {
+      kind: p.action, repository: p.repository, domain: "", environment: p.environment,
+      steps: [{ action: p.action, plan: p.plan }], ms: 86400000, runner: me.id,
+    }, now);
+    if (!job) throw refuse("This workspace has too many open jobs.", 409);
+    await prepare(db, { job, n: 0, space: me.space }, p);
+    return c.json({ job });
+  }
+  if (step === "claim") return c.json({ step: (await claim(db, me.space, me.id, lease, now)) ?? null });
+  if (step === "unknown") {
+    await sweep(db, me.space, now);
+    const { results } = await db
+      .prepare(
+        "SELECT s.job,s.n,s.action,s.plan,s.base,s.target,j.repository FROM steps s JOIN jobs j ON j.id=s.job WHERE s.space=? AND s.status='unknown' AND " + mine,
+      )
+      .bind(me.space, me.id)
+      .all();
+    return c.json({ steps: results });
+  }
+  const log = async (event: string, evidence: string, then: D1PreparedStatement[], known?: () => Promise<unknown>) => {
+    // Other writers may be quicker. The runner only adds facts, so trying again is safe.
+    for (let i = 0; i < 5; i++) {
+      const row = (await db.prepare("SELECT * FROM spaces WHERE id=?").bind(me.space).first<Space>())!;
+      // Asked after reading the version, so two runs cannot both add the same fact.
+      if (known && (await known())) return;
+      const [done] = await db.batch([
+        await change(db, row, { json: row.data, event, actor: "runner", evidence }),
+        ...then,
+      ]);
+      if (done.meta.changes) return;
+    }
+    throw refuse("This workspace is busy. Try again.", 409);
+  };
+  const checkable = async (host: string) =>
+    sitesOn(c.env) &&
+    (await db
+      .prepare("SELECT 1 FROM sites WHERE space=? AND host=? AND enabled=1 AND verified>?")
+      .bind(me.space, host, now - fresh)
+      .first());
+  const marked = " WHERE EXISTS(SELECT 1 FROM spaces WHERE id=? AND evidence=?)";
+  const prove = (fix: string, state: string, target: string, evidence: string, hash: string) =>
+    db
+      .prepare("INSERT OR IGNORE INTO proofs(fix,space,state,target,evidence,hash,created) SELECT ?,?,?,?,?,?,?" + marked)
+      .bind(fix, me.space, state, target, evidence, hash, now, me.space, hash);
+  if (step === "fixed") {
+    const f = fixed.parse(body);
+    const done = f.state === "patched" || f.state === "test-verified";
+    if (done !== !!(f.commit && f.branch)) throw refuse("That request is not valid.");
+    const id = crypto.randomUUID(),
+      evidence = JSON.stringify(f.proofs),
+      hash = await sha256(JSON.stringify([id, f]));
+    await log(
+      [
+        { "test-verified": "Fix test-verified", patched: "Fix patched, not verified", "false-positive": "Proposed as false positive", stopped: "Fix stopped" }[f.state],
+        clean(f.finding), clean(f.model), f.commit ? "commit " + f.commit : "base " + f.base,
+      ].join(" · "),
+      hash,
+      [
+        db
+          .prepare(
+            "INSERT INTO fixes(id,space,runner,finding,repository,branch,base,target,model,cause,summary,risk,reasons,stopped,created) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?" + marked,
+          )
+          .bind(id, me.space, me.id, f.finding, f.repository, f.branch ?? null, f.base, f.commit ?? null, f.model, f.cause ?? null, f.summary ?? null, f.risk ?? null, f.reasons ?? null, f.stopped ?? null, now, me.space, hash),
+        ...(done ? [prove(id, "patched", f.commit!, evidence, hash)] : []),
+        ...(f.state === "test-verified" ? [prove(id, "test-verified", f.commit!, evidence, hash)] : []),
+      ],
+    );
+    return c.json({ fix: id });
+  }
+  if (step === "reached") {
+    const r = reached.parse(body);
+    const known = await db
+      .prepare("SELECT finding,target FROM fixes WHERE id=? AND space=? AND runner=? AND target IS NOT NULL")
+      .bind(r.fix, me.space, me.id)
+      .first<{ finding: string; target: string }>();
+    if (!known || (r.state === "proposed" && known.target !== r.commit)) throw refuse("That fix does not exist.");
+    const again = () => db.prepare("SELECT 1 FROM proofs WHERE fix=? AND state=?").bind(r.fix, r.state).first();
+    if (await again()) return c.json({ ok: true });
+    const before = after[r.state];
+    if (before && !(await db.prepare("SELECT 1 FROM proofs WHERE fix=? AND state=?").bind(r.fix, before).first()))
+      throw refuse("That fix is not " + before + " yet.");
+    if ((r.state === "deployed" || r.state === "production-verified") && !(await checkable(r.host ?? "")))
+      throw refuse("That site is not proven, or its checks are off.", 403);
+    const hash = await sha256(JSON.stringify([r.fix, r.state, r.commit, r.evidence]));
+    await log(`Fix ${r.state} · ${clean(known.finding)} · commit ${r.commit}`, hash, [prove(r.fix, r.state, r.commit, r.evidence, hash)], again);
+    return c.json({ ok: true });
+  }
+  if (step === "landed") {
+    const { results } = await db
+      .prepare(
+        `SELECT f.id,f.finding,f.repository,p.target AS merged,EXISTS(SELECT 1 FROM proofs d WHERE d.fix=f.id AND d.state='deployed') AS deployed
+         FROM fixes f JOIN proofs p ON p.fix=f.id AND p.state='merged'
+         WHERE f.space=? AND f.runner=? AND NOT EXISTS(SELECT 1 FROM proofs v WHERE v.fix=f.id AND v.state='production-verified') ORDER BY f.created DESC LIMIT 50`,
+      )
+      .bind(me.space, me.id)
+      .all();
+    return c.json({ fixes: results });
+  }
+  if (step === "site") {
+    const { host } = hosted.parse(body);
+    const site = sitesOn(c.env)
+      ? await db.prepare("SELECT token,enabled,checked FROM sites WHERE space=? AND host=?").bind(me.space, host).first()
+      : null;
+    return c.json({ site });
+  }
+  if (step === "site-proof") {
+    const { host, how } = hosted.extend({ how: z.enum(["DNS", "file"]).nullable() }).parse(body);
+    const site = await db
+      .prepare("SELECT verified,token FROM sites WHERE space=? AND host=? AND enabled=1")
+      .bind(me.space, host)
+      .first<{ verified: number | null; token: string }>();
+    if (!site || !sitesOn(c.env)) throw refuse("That site is not open for checks.", 403);
+    const save = db
+      .prepare("UPDATE sites SET verified=?,how=? WHERE space=? AND host=? AND token=?")
+      .bind(how && now, how, me.space, host, site.token);
+    // The log shows when this changes, not every time it stays the same.
+    if (!!site.verified === !!how) await save.run();
+    else await log(how ? `Site ownership proven by ${how} · ${host}` : "Site ownership no longer proven · " + host, await sha256(JSON.stringify([host, how, now])), [save]);
+    return c.json({ ok: true });
+  }
+  if (step === "site-report") {
+    const r = report.parse(body);
+    if (!(await checkable(r.host))) throw refuse("That site is not proven, or its checks are off.", 403);
+    const results = JSON.stringify(r.results),
+      wrong = r.results.filter((x) => x.ok === false).length;
+    await log(
+      ["Site checked", r.host, r.live ? "commit " + r.live : "commit unknown", wrong + (wrong === 1 ? " problem" : " problems")].join(" · "),
+      await sha256(JSON.stringify([r.host, now, r.live ?? null, results])),
+      [db.prepare("UPDATE sites SET checked=?,live=?,results=? WHERE space=? AND host=?").bind(now, r.live ?? null, results, me.space, r.host)],
+    );
+    return c.json({ ok: true });
+  }
+  if (step === "open-fixes") {
+    const { results } = await db
+      .prepare(
+        `SELECT f.id,f.finding,f.repository,f.branch,f.target,p.evidence FROM fixes f JOIN proofs p ON p.fix=f.id AND p.state='proposed'
+         WHERE f.space=? AND f.runner=? AND NOT EXISTS(SELECT 1 FROM proofs m WHERE m.fix=f.id AND m.state='merged') ORDER BY f.created DESC LIMIT 20`,
+      )
+      .bind(me.space, me.id)
+      .all();
+    return c.json({ fixes: results });
+  }
+  const { job, n } = at.parse(body);
+  if (step === "settle") {
+    const input = z.object({ happened: z.boolean(), evidence: z.string().max(2000) }).parse(body);
+    const own = await db
+      .prepare("SELECT 1 FROM jobs j WHERE j.id=? AND j.space=? AND " + mine)
+      .bind(job, me.space, me.id)
+      .first();
+    if (!own) throw refuse("Another runner asked for that job.", 403);
+    return c.json({ ok: await settle(db, { job, n, space: me.space }, input.happened, input.evidence) });
+  }
+  const held = await db
+    .prepare(
+      `SELECT s.job,s.n,s.space,s.action,s.plan,s.hash,s.attempts,j.repository,j.domain,j.environment
+       FROM steps s JOIN jobs j ON j.id=s.job WHERE s.job=? AND s.n=? AND s.space=? AND s.holder=? AND s.status='running'`,
+    )
+    .bind(job, n, me.space, me.id)
+    .first<Step>();
+  if (!held) throw refuse("This runner does not hold that step.", 409);
+  if (held.action === "change-infrastructure" && !infraOn(c.env)) throw refuse("This server changes no infrastructure.", 403);
+  // For work that takes longer than one lease.
+  if (step === "renew") return c.json({ ok: await renew(db, held, me.id, lease, now) });
+  if (step === "approval") {
+    const approval = await db
+      .prepare("SELECT text,response FROM approvals WHERE job=? AND n=? AND space=? AND status='approved'")
+      .bind(job, n, me.space)
+      .first<{ text: string; response: string }>();
+    return c.json({ approval: approval && { text: approval.text, response: JSON.parse(approval.response) } });
+  }
+  if (step === "authorize")
+    return c.json({ ok: await authorize(db, held, me.id, z.object({ live }).parse(body).live, now) });
+  if (step === "finish") {
+    const input = z.object({ ok: z.boolean(), output: z.string().max(20000) }).parse(body);
+    return c.json({ ok: await finish(db, held, me.id, input, now) });
+  }
+  throw refuse("That request is not valid.");
+});

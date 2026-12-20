@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpRight } from "@phosphor-icons/react";
 import type { Finding } from "../../../packages/reports/index.ts";
+import { prefersReducedMotion, useFlipList } from "./motion.ts";
 
 function colorForLevel(level: string): string {
   if (level === "error") return "#fb7185";
@@ -27,11 +28,12 @@ function DensityBar({
   active: boolean;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
+  const prevRatio = useRef(0);
 
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext?.("2d");
     if (!ctx || typeof ctx.roundRect !== "function") return;
 
     const w = canvas.clientWidth || 104;
@@ -41,20 +43,55 @@ function DensityBar({
     canvas.height = Math.floor(h * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    ctx.clearRect(0, 0, w, h);
+    const target = Math.min(1, Math.max(0.08, ratio));
+    const draw = (r: number) => {
+      ctx.clearRect(0, 0, w, h);
 
-    ctx.fillStyle = "rgba(255, 255, 255, 0.045)";
-    ctx.beginPath();
-    ctx.roundRect(0, 0, w, h, 3);
-    ctx.fill();
+      ctx.fillStyle = "rgba(255, 255, 255, 0.045)";
+      ctx.beginPath();
+      ctx.roundRect(0, 0, w, h, 3);
+      ctx.fill();
 
-    const fillW = Math.max(8, Math.round(w * Math.min(1, Math.max(0.08, ratio))));
-    ctx.fillStyle = colorForLevel(level);
-    ctx.globalAlpha = active ? 0.96 : 0.72;
-    ctx.beginPath();
-    ctx.roundRect(0, 0, fillW, h, 3);
-    ctx.fill();
-    ctx.globalAlpha = 1;
+      const fillW = Math.max(8, Math.round(w * r));
+      ctx.fillStyle = colorForLevel(level);
+      ctx.globalAlpha = active ? 0.96 : 0.72;
+      ctx.beginPath();
+      ctx.roundRect(0, 0, fillW, h, 3);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    };
+
+    if (
+      prefersReducedMotion() ||
+      typeof requestAnimationFrame !== "function"
+    ) {
+      prevRatio.current = target;
+      draw(target);
+      return;
+    }
+
+    const from = prevRatio.current;
+    const start = performance.now();
+    const duration = 320;
+    let raf = 0;
+
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const current = from + (target - from) * eased;
+      draw(current);
+      if (t < 1) {
+        raf = requestAnimationFrame(step);
+      } else {
+        prevRatio.current = target;
+      }
+    };
+
+    raf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(raf);
+      prevRatio.current = target;
+    };
   }, [ratio, level, active]);
 
   return <canvas ref={ref} className="xe-bar-canvas" aria-hidden="true" />;
@@ -84,6 +121,7 @@ export function InteractiveConstellation({
 }) {
   const [sortBy, setSortBy] = useState<"frequency" | "severity">("frequency");
   const [selectedId, setSelectedId] = useState<string>(findings[0]?.id ?? "");
+  const listRef = useRef<HTMLDivElement>(null);
 
   const ordered = useMemo(() => {
     const list = [...findings];
@@ -101,6 +139,7 @@ export function InteractiveConstellation({
 
   const maxRefs = Math.max(1, ...ordered.map((f) => f.refs.length));
   const totalRefs = findings.reduce((sum, f) => sum + f.refs.length, 0);
+  useFlipList(listRef, sortBy + ":" + ordered.map((f) => f.key).join(","));
 
   const activeId = hoveredId || selectedId || ordered[0]?.id || "";
   const activeFinding =
@@ -134,12 +173,13 @@ export function InteractiveConstellation({
         </div>
       </div>
 
-      <div className="xe-matrix-list">
+      <div ref={listRef} className="xe-matrix-list">
         {ordered.map((f) => {
           const isActive = activeFinding?.id === f.id;
           return (
             <button
               key={f.key}
+              data-flip-id={f.key}
               type="button"
               className={"xe-matrix-row" + (isActive ? " active" : "")}
               onMouseEnter={() => {

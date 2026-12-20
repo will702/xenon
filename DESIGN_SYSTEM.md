@@ -64,3 +64,18 @@ The following patterns are explicitly banned across all surfaces:
 4. **Dark-on-Dark Display Type:** Never render monumental or display typography in low-contrast dark fills against the `#090B10` canvas.
 5. **Boring Static / Fake Scrollytelling:** Marketing sections must exhibit real scroll-coupled optical motion (Three.js scroll uniforms, `animation-timeline: scroll/view`, and genuine multi-viewport sticky travel) while honoring `prefers-reduced-motion`.
 6. **CSP & Copy Hygiene Violations:** Zero inline `style` attributes, zero `data:image/` URIs, zero circular glowing status dots, zero purple/violet gradients, zero em-dashes, zero en-dashes, and zero middle-dots in rendered UI.
+
+
+## 6. CSP-Safe Motion System & Upstream Console Surfaces (v4)
+- **Zero-Inline-Style Motion Engine (`apps/web/src/motion.ts`):**
+  - **WAAPI FLIP Layout Morphing (`useFlipList`):** Smoothly animates `[data-flip-id]` position changes on `File Hotspots` (`Frequency` <-> `Severity`), `Findings` severity/search filtering, `Review` proposal queue advances, and `Tickets` kanban transitions (`Open Remediation` <-> `Confirmed fixed`) using `Element.prototype.animate()` with zero `element.style` writes.
+  - **WAAPI Staggered Entrances (`useStaggerEntrance`):** Cascades console cards, compare delta cards, connect modules, and ledger entries (`32ms` step, capped at `220ms`) without leaving lingering fill states.
+  - **Same-Document View Transitions (`runViewTransition`):** Wraps discrete interactive tab toggles (`#product` CLI/MCP switcher) in `document.startViewTransition` + `flushSync` with `180ms` compositor cross-fade (`::view-transition-old/new(root)`).
+  - **CSS `@starting-style` & Busy Optical Beam (`apps/web/style.css`):** Native `<dialog>` modals/drawers, `::backdrop`, `Chat` drawer, and `<details>` disclosures glide in via `@starting-style`; active async operations trigger a `2px` Xenon optical scanning sweep along `.console[data-busy="true"] .bar::after`.
+  - **Animated 2D Canvas Telemetry:** `SeverityRingChart` sweeps arcs via `requestAnimationFrame` cubic-out easing with hover-linked severity emphasis; `DensityBar` interpolates bar widths smoothly on sort/hover changes.
+  - **Tactile Micro-Physics (`pulseControl`, `recoilElement`):** Copy-button confirmation pulse and Tamper Bench horizontal optical recoil when a hash link breaks.
+  - **Reduced Motion:** All WAAPI, View Transition, Canvas, and CSS scroll/view timelines degrade cleanly under `prefers-reduced-motion: reduce`.
+- **Upstream Multi-Provider, Passkey, Runner & Checkpoint Surfaces (`origin/main` `34503bb`):**
+  - `#console/connect` integrates `Account` (passkeys & workspace switching), `Runners` (machine pairing, container jobs, Terraform plan approval, production site checks), and `Engine` (Anthropic, OpenAI, Gemini, or compatible BYOK provider configuration & capability probe) inside `.xe-connect-card` borderless matte `#0f1422` surfaces with `#0a0e18` recessed wells.
+  - `#console/compare` surfaces per-finding follow-up scan coverage (`Scan looked for it`, `Scan did not look`, `Scan does not say`).
+  - `#console/ledger` adds external checkpoint verification (`Check it outside this server`) and offline workspace log export (`xenon-log-*.json` for `node apps/verify/main.ts`).

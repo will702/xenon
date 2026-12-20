@@ -5,6 +5,11 @@ export type Entry = {
   prev: string | null;
   digest: string | null;
   hash: string | null;
+  /** Format 2 also seals the next two. Older entries have none of them. */
+  format?: number | null;
+  actor?: string | null;
+  /** SHA-256 of the report stored with this entry. */
+  evidence?: string | null;
 };
 export const genesis = "0".repeat(64);
 export async function sha256(s: string) {
@@ -16,8 +21,15 @@ export async function sha256(s: string) {
     b.toString(16).padStart(2, "0"),
   ).join("");
 }
+/** The exact text that is hashed: a JSON array in this order, without spaces. */
 export const seal = (e: Omit<Entry, "hash">) =>
-  sha256(JSON.stringify([e.prev, e.version, e.created, e.event, e.digest]));
+  sha256(
+    JSON.stringify(
+      e.format === 2
+        ? ["xenon-2", e.prev, e.version, e.created, e.actor, e.event, e.digest, e.evidence ?? null]
+        : [e.prev, e.version, e.created, e.event, e.digest],
+    ),
+  );
 export type Check = {
   ok: boolean;
   sealed: number;
@@ -46,7 +58,9 @@ export async function verifyChain(
     .findIndex((e, i) => e.version !== i + 1);
   if (odd >= 0)
     return fail(entries[odd].version, "It does not belong in this log.");
-  if (unsealed && start >= 0 && entries[start].version !== unsealed + 1)
+  // A sealed log starts at 0, or right after its unsealed part.
+  const first = entries[start]?.version;
+  if (start >= 0 && first !== unsealed + 1 && (unsealed || first !== 0))
     return fail(entries[start].version, "An entry before it is missing.");
   let last: Entry | undefined;
   for (const e of entries.slice(unsealed)) {

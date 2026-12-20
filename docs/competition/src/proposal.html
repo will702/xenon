@@ -1,0 +1,68 @@
+<!doctype html><html lang="id"><meta charset="utf-8"><title>Xenon, proposal teknis (draf)</title>
+<style>
+@page { size:A4; margin:3cm 3cm 3cm 4cm; @bottom-left { content:"Xenon, draf teknis"; font:10pt "Times New Roman"; } @bottom-right { content:counter(page); font:10pt "Times New Roman"; } }
+@page cover { @bottom-left { content:none; } @bottom-right { content:none; } }
+* { box-sizing:border-box; }
+body { margin:0; font:12pt/1.5 "Times New Roman",serif; color:#111; } html { counter-reset:page -1; }
+p { margin:0 0 8pt; text-align:justify; hyphens:none; }
+h1,h2,h3 { margin:0; font-weight:bold; line-height:1.3; break-after:avoid; } h2 { font-size:14pt; margin:16pt 0 8pt; } h3 { font-size:12pt; margin:12pt 0 3pt; }
+.new { break-before:page; margin-top:0; }
+.cover { page:cover; height:23.6cm; display:flex; flex-direction:column; break-after:page; } .cover h1 { font-size:34pt; margin-top:5cm; } .cover p { text-align:left; } .cover .id { margin-top:3cm; line-height:2.6; }
+table { width:99.5%; border-collapse:collapse; margin:4pt 0 10pt; font-size:11pt; line-height:1.35; break-inside:avoid; } td,th { border:0.5pt solid #555; padding:4pt 6pt; text-align:left; vertical-align:top; }
+.ref { padding-left:1cm; text-indent:-1cm; text-align:left; overflow-wrap:anywhere; }
+figure { margin:0 0 14pt; break-inside:avoid; } figure img { width:100%; display:block; border:0.5pt solid #555; } figcaption { font-size:11pt; margin-top:4pt; text-align:center; }
+</style>
+<div class="cover"><p><b>Tech League 2026, Software Development</b></p><h1>Xenon</h1><p style="font-size:14pt"><b>Tinjauan keamanan rilis untuk tim pengembang kecil</b></p>
+<p class="id">Nama tim _______________________________<br>Ketua dan nomor identitas _______________________________<br>Anggota _______________________________<br>Institusi _______________________________</p>
+<p style="margin-top:auto">Draf kerja. Ganti halaman ini dengan sampul resmi panitia.</p></div>
+
+<h2 class="new">B. Latar belakang masalah</h2>
+<p>Menjelang peluncuran fitur pembayaran, pengembang perlu menentukan laporan mana yang perlu diperiksa lebih dahulu. Beberapa entri dapat merujuk pada lokasi dan aturan yang sama. Ketika semua entri disalin menjadi tugas, satu pekerjaan dapat diberikan kepada beberapa orang sementara bukti yang berbeda luput dari perhatian.</p>
+<p>Sasaran Xenon adalah tim kecil yang mengelola toko daring dan belum memiliki analis keamanan khusus. Keputusan utama mereka adalah memilih pekerjaan yang harus ditindaklanjuti, menjelaskan alasannya kepada pemilik layanan, dan memeriksa hasil pada rilis berikutnya.</p>
+<h3>Bukti awal dan batas pengamatan</h3>
+<p>Dalam skenario sintetis PasarKita, 24 entri mewakili enam kelompok temuan. Delapan entri menunjuk ke satu persoalan pencatatan data pelanggan. Pengelompokan mengurangi jumlah baris yang perlu ditinjau dari 24 menjadi enam. Angka ini menggambarkan susunan data uji. Dampak terhadap waktu kerja tim nyata masih perlu diukur.</p>
+<h2>C. Solusi yang ditawarkan</h2>
+<p>Xenon menyajikan lima halaman kerja di aplikasi web. Review menampilkan temuan, analisis agen dan usulan yang menunggu keputusan. Tickets melacak tindakan yang disetujui. Compare membandingkan laporan lanjutan. Ledger memperlihatkan riwayat tersegel. Connect menyiapkan akses CLI dan MCP.</p>
+<p>DefectDojo menyediakan pengelolaan temuan [1]. Xenon memusatkan demonstrasi pada keputusan kecil menjelang rilis. Pengembang dapat menelusuri bukti, menyunting kriteria penerimaan dan melihat dampak penolakannya dalam satu sesi. Prinsip pemeriksaan bukti terpisah juga mengacu pada pendekatan Cloudflare [2].</p>
+
+<h2>D. Rancangan teknis</h2>
+<h3>Arsitektur sistem</h3>
+<p>Web React, antarmuka baris perintah dan server MCP menggunakan API Hono di Cloudflare Workers. Semua klien memakai keadaan ruang yang sama. D1 menyimpan versi, tiket dan riwayat. R2 menyimpan salinan laporan impor yang telah dinormalisasi. Peramban menerima kuki khusus sesi. Kunci klien terpisah tidak memiliki hak persetujuan.</p>
+<table><tr><th>Tindakan</th><th>Web</th><th>CLI dan MCP</th></tr><tr><td>Impor, analisis, perbandingan dan pemeriksaan perbaikan</td><td>Ya</td><td>Ya</td></tr><tr><td>Tanya jawab, keputusan usulan dan status tiket</td><td>Ya</td><td>Tidak</td></tr></table>
+<h3>Alur dan batas agen</h3>
+<p>Pengguna memilih atau menulis tujuan. Gemini memanggil alat untuk membaca konteks proyek, meninjau inventaris, memeriksa bukti dan keputusan sebelumnya, lalu mengusulkan prioritas. Jumlah usulan bawaan paling banyak tiga. Urutan dipilih model dalam batas 12 langkah dan 90 detik. Hasil alat dikembalikan ke model agar langkah berikutnya dapat menyesuaikan informasi yang diterima.</p>
+<p>Sistem menolak usulan untuk temuan yang belum diperiksa. Usulan memuat pemilik, tindakan, kriteria penerimaan dan alasan, dan manusia dapat mengubah isinya sebelum menyetujui. Jika model gagal, analisis berhenti tanpa membuat tiket. Mode aturan lokal dicantumkan secara eksplisit ketika kunci tidak tersedia.</p>
+<h3>Perlindungan data</h3>
+<p>Lokasi berkas diganti dengan alias seperti file-01.ts sebelum dikirim ke Gemini dan dikembalikan saat hasil ditampilkan. Judul dan nama aturan yang telah disamarkan tetap dikirim, begitu pula tujuan, pertanyaan dan keputusan sebelumnya. Jalur dan rahasia di dalam teks bebas dikenali dengan pola, sehingga laporan tetap perlu dibersihkan sebelum diimpor.</p>
+<h3>Integritas keputusan</h3>
+<p>Pengelompokan menggunakan alat, aturan, lokasi dan sidik entri SARIF [3]. Ketika sidik tidak tersedia, sistem membandingkan baris dan pesan. Perbedaan tingkat laporan dalam satu kelompok ditandai untuk ditinjau. Persetujuan mencocokkan versi ruang dengan versi yang dibaca pengguna, sehingga hanya satu perubahan pada versi yang sama dapat berhasil.</p>
+<p>Setiap perubahan disimpan dengan hash SHA-256 [4] yang mencakup hash entri sebelumnya. Peramban menghitung ulang seluruh rantai dan menunjukkan entri pertama yang tidak cocok. Rancangan ini bukan blockchain. Pengelola server dapat menulis ulang seluruh log, dan tanda terima yang disimpan pengguna hanya mengungkap perubahan sampai entri tersebut.</p>
+
+<h2>E. Rencana pengerjaan</h2>
+<h3>Pembagian peran yang diusulkan</h3>
+<p>Penanggung jawab produk memvalidasi kebutuhan dan antarmuka. Penanggung jawab layanan menguji penyimpanan, batas akses dan integrasi agen. Penanggung jawab integrasi menguji CLI, MCP serta menyiapkan rekaman. Isi nama dan kontribusi sebenarnya sebelum pengumpulan.</p>
+<h3>Tahapan</h3>
+<p>12–20 Desember 2026 mencakup fondasi, impor, antarmuka dan penerapan publik pertama. Pada 21–29 Desember tim memeriksa keputusan agen dengan Gemini, integrasi klien dan perbandingan. Pada 30 Desember–5 Januari tim menguji ulang situs publik, melatih demonstrasi dan menyiapkan berkas. Batas pembekuan karya adalah 6 Januari 2027 pukul 23.59 WIB.</p>
+<h2>F. Dampak dan keberlanjutan</h2>
+<p>Uji sintetis menghasilkan pengurangan baris 75 persen. Dua persetujuan dan satu penolakan menghasilkan tepat dua tiket. Perbandingan menemukan empat temuan bertahan, dua tidak terlihat dan satu baru. Sebanyak 29 uji otomatis lulus dengan model tiruan, dan alur lengkap berhasil dijalankan di situs publik dengan mode aturan lokal. Perilaku Gemini dengan kunci asli belum diverifikasi.</p>
+<p>Untuk mengukur manfaat, minta pengembang meninjau dua kumpulan laporan setara secara bergantian dengan dan tanpa alat. Catat median waktu, kesesuaian prioritas dengan penilaian peninjau dan penggabungan yang salah. Kaji biaya model per tinjauan sebelum mempertimbangkan langganan tim.</p>
+<h2>G. Kesimpulan dan saran</h2>
+<p>Xenon menjaga hubungan antara laporan, keputusan dan tugas, serta membuat perubahan riwayat dapat diperiksa. Tahap berikutnya perlu menguji laporan dari beberapa alat, memperjelas masa simpan data dan mengevaluasi pengelolaan identitas organisasi.</p>
+
+<h2>H. Daftar pustaka</h2>
+<p class="ref">[1] DefectDojo, “DefectDojo,” GitHub. [Daring]. Tersedia di https://github.com/DefectDojo/django-DefectDojo.</p>
+<p class="ref">[2] Cloudflare, “Security Audit Skill,” GitHub. [Daring]. Tersedia di https://github.com/cloudflare/security-audit-skill.</p>
+<p class="ref">[3] GitHub, “SARIF support for code scanning,” GitHub Docs. [Daring]. Tersedia di https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support.</p>
+<p class="ref">[4] National Institute of Standards and Technology, “Secure Hash Standard (SHS),” FIPS PUB 180-4, 2015. [Daring]. Tersedia di https://doi.org/10.6028/NIST.FIPS.180-4.</p>
+<h3>Draf pengungkapan penggunaan AI</h3>
+<p>Kami menggunakan OpenAI Codex dan Claude Code untuk rancangan, pembuatan kode, pengujian serta penyusunan draf dokumentasi dan materi lomba. Data PasarKita sepenuhnya sintetis.</p>
+<h3>Catatan draf untuk tim</h3>
+<p>Ganti sampul dengan templat panitia. Verifikasi penggunaan AI dengan panitia, lalu lengkapi pengungkapan di atas dan kontribusi setiap anggota sesuai fakta. Hapus catatan ini setelah semua persyaratan terpenuhi.</p>
+
+<h2 class="new">Lampiran. Aplikasi yang berjalan</h2>
+<p style="text-align:left">Tangkapan layar diambil dari situs publik https://xenon.willson2016pos.workers.dev pada 17 Desember 2026 dengan mode aturan lokal.</p>
+<figure><img src="review.png"><figcaption>Gambar 1. Analisis dan usulan yang menunggu keputusan</figcaption></figure>
+<figure><img src="tickets.png"><figcaption>Gambar 2. Tiket dari dua usulan yang disetujui</figcaption></figure>
+<figure><img src="compare.png"><figcaption>Gambar 3. Perbandingan dengan laporan lanjutan</figcaption></figure>
+<figure><img src="ledger.png"><figcaption>Gambar 4. Riwayat tersegel yang dihitung ulang di peramban</figcaption></figure>
+</html>

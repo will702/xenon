@@ -1,0 +1,273 @@
+import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { generateAuthenticationOptions } from "@simplewebauthn/server";
+import { z } from "zod";
+import { gate } from "../../packages/policy/index.ts";
+import { cancel, sweep } from "../../packages/jobs/index.ts";
+import {
+  approvalChallenge,
+  approvalText,
+  type Approval,
+} from "../../packages/jobs/approval.ts";
+import { isHost } from "../../packages/providers/address.ts";
+import { clean } from "../../packages/reports/index.ts";
+import { sha256 } from "../../packages/shared/seal.ts";
+import { check, demand, locate, signed, site } from "./account.ts";
+import { change } from "./space.ts";
+import type { Env } from "./index.ts";
+/** An approval must be used this soon after it was asked for. */
+const life = 15 * 60000;
+const refuse = (message: string, status: 400 | 401 | 409 = 400) =>
+  new HTTPException(status, { message });
+type Pending = {
+  job: string;
+  n: number;
+  action: string;
+  plan: string;
+  hash: string;
+  base: string | null;
+  target: string | null;
+  repository: string;
+  domain: string;
+  environment: string;
+};
+export const jobsOn = (env: Env) =>
+  (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "jobs");
+/** Production checks need a runner, so they also need jobs. */
+export const sitesOn = (env: Env) =>
+  jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "sites");
+export const infraOn = (env: Env) =>
+  jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "infra");
+export const jobs = new Hono<{ Bindings: Env }>();
+jobs.all("/:step?", async (c) => {
+  const step = c.req.param("step") ?? "jobs";
+  const here = site(c);
+  if (!here || !jobsOn(c.env)) throw refuse("This server runs no jobs.");
+  // Passkey sessions only. A client key never reaches this: it carries no cookie.
+  const found = c.req.header("authorization") ? undefined : await locate(c);
+  if (!found) throw refuse("Sign in first.", 401);
+  const { row, session } = found,
+    db = c.env.DB,
+    now = Date.now();
+  demand(session, step === "approve-options" ? "approve" : step);
+  const { user } = session!;
+  await sweep(db, row.id, now);
+  if (c.req.method === "GET" && step === "jobs") {
+    const list = await db
+      .prepare("SELECT id,kind,repository,domain,environment,status,created,deadline FROM jobs WHERE space=? ORDER BY created DESC LIMIT 50")
+      .bind(row.id)
+      .all<{ id: string }>();
+    const steps = await db
+      .prepare(
+        "SELECT job,n,action,plan,hash,base,target,status,attempts,output FROM steps WHERE space=? AND job IN (SELECT value FROM json_each(?)) ORDER BY job,n",
+      )
+      .bind(row.id, JSON.stringify(list.results.map((j) => j.id)))
+      .all<{ job: string; action: string }>();
+    const runners = await db
+      .prepare("SELECT id,name,created,seen FROM runners WHERE space=? ORDER BY created")
+      .bind(row.id)
+      .all();
+    const fixes = await db
+      .prepare("SELECT id,finding,branch,target,model,cause,summary,risk,reasons,stopped,verdict,created FROM fixes WHERE space=? ORDER BY created DESC LIMIT 20")
+      .bind(row.id)
+      .all<{ id: string }>();
+    const proofs = await db
+      .prepare("SELECT fix,state,target,evidence,created FROM proofs WHERE space=? ORDER BY created, rowid")
+      .bind(row.id)
+      .all<{ fix: string }>();
+    const sites =
+      sitesOn(c.env) &&
+      (await db
+        .prepare("SELECT host,token,enabled,verified,how,checked,live,results FROM sites WHERE space=? ORDER BY created")
+        .bind(row.id)
+        .all<{ results: string | null }>());
+    return c.json({
+      version: row.version,
+      infra: infraOn(c.env),
+      ...(sites ? { sites: sites.results.map((s) => ({ ...s, results: s.results ? JSON.parse(s.results) : [] })) } : {}),
+      fixes: fixes.results.map((f) => ({ ...f, states: proofs.results.filter((p) => p.fix === f.id) })),
+      runners: runners.results,
+      jobs: list.results.map((j) => ({
+        ...j,
+        steps: steps.results
+          .filter((s) => s.job === j.id)
+          .map(({ job: _, ...s }) => ({ ...s, gate: gate(s.action) })),
+      })),
+    });
+  }
+  if (c.req.method !== "POST") throw refuse("That request is not valid.");
+  const body: unknown = await c.req.json().catch(() => ({}));
+  if (step === "cancel") {
+    const { job } = z.object({ job: z.string().max(100) }).parse(body);
+    if (!(await cancel(db, row.id, job))) throw refuse("That job is not running.");
+    return c.json({ ok: true });
+  }
+  if (step === "pair") {
+    const { name } = z.object({ name: z.string().trim().min(1).max(60) }).parse(body);
+    const code = crypto.randomUUID();
+    await db
+      .prepare("INSERT INTO challenges(id,kind,user,space,expires) VALUES(?,?,?,?,?)")
+      .bind(await sha256(code), "runner:" + name, user, row.id, now + 10 * 60000)
+      .run();
+    return c.json({ code });
+  }
+  if (step === "revoke") {
+    const { id } = z.object({ id: z.string().max(100) }).parse(body);
+    const known = await db
+      .prepare("SELECT name FROM runners WHERE id=? AND space=?")
+      .bind(id, row.id)
+      .first<{ name: string }>();
+    if (!known) throw refuse("That runner does not exist.");
+    // Revoke first: a busy log must not keep a lost runner alive.
+    await db.prepare("DELETE FROM runners WHERE id=? AND space=?").bind(id, row.id).run();
+    const event = "Runner revoked · " + clean(known.name);
+    const logged = await (await change(db, row, { json: row.data, event, actor: "account" })).run();
+    if (!logged.meta.changes)
+      throw refuse("The runner is revoked, but the log changed meanwhile and does not show it.", 409);
+    return c.json({ ok: true });
+  }
+  if (step === "judge") {
+    const { fix, accept } = z.object({ fix: z.string().max(100), accept: z.boolean() }).parse(body);
+    const known = await db
+      .prepare("SELECT finding,reasons FROM fixes WHERE id=? AND space=? AND reasons IS NOT NULL AND verdict IS NULL")
+      .bind(fix, row.id)
+      .first<{ finding: string; reasons: string }>();
+    if (!known) throw refuse("That proposal is not waiting for a decision.");
+    const verdict = accept ? "accepted" : "declined",
+      evidence = await sha256(JSON.stringify([fix, verdict, known.reasons]));
+    const [logged] = await db.batch([
+      await change(db, row, { json: row.data, event: `False positive ${verdict} · ${clean(known.finding)}`, actor: "account", evidence }),
+      db
+        .prepare("UPDATE fixes SET verdict=? WHERE id=? AND verdict IS NULL AND EXISTS(SELECT 1 FROM spaces WHERE id=? AND evidence=?)")
+        .bind(verdict, fix, row.id, evidence),
+    ]);
+    if (!logged.meta.changes) throw refuse("This workspace changed somewhere else. Try again.", 409);
+    return c.json({ ok: true });
+  }
+  if (step === "add-site" || step === "switch-site" || step === "drop-site") {
+    if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
+    const { host, on } = z.object({ host: z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name."), on: z.boolean().optional() }).parse(body);
+    if (step === "switch-site" && on === false) {
+      // Stop first: a busy log must not keep a check going.
+      const { meta } = await db.prepare("UPDATE sites SET enabled=0 WHERE space=? AND host=? AND enabled=1").bind(row.id, host).run();
+      if (!meta.changes) throw refuse("The checks of that site are off already.");
+      const logged = await (await change(db, row, { json: row.data, event: "Site checks stopped · " + host, actor: "account" })).run();
+      if (!logged.meta.changes) throw refuse("The checks are stopped, but the log changed meanwhile and does not show it.", 409);
+      return c.json({ ok: true });
+    }
+    const evidence = await sha256(crypto.randomUUID()),
+      mine = " EXISTS(SELECT 1 FROM spaces WHERE id=? AND evidence=?)";
+    const there = await db.prepare("SELECT enabled FROM sites WHERE space=? AND host=?").bind(row.id, host).first<{ enabled: number }>();
+    if (step === "add-site") {
+      if (there) throw refuse("That site is here already.");
+      const { n } = (await db.prepare("SELECT COUNT(*) n FROM sites WHERE space=?").bind(row.id).first<{ n: number }>())!;
+      if (n >= 10) throw refuse("A workspace can have 10 sites.");
+    } else if (!there || (step === "switch-site" && there.enabled)) throw refuse("That site cannot be changed.");
+    const [logged] = await db.batch([
+      await change(db, row, { json: row.data, event: { "add-site": "Site added", "switch-site": "Site checks turned on", "drop-site": "Site removed" }[step] + " · " + host, actor: "account", evidence }),
+      step === "add-site"
+        ? db.prepare("INSERT INTO sites(space,host,token,created) SELECT ?,?,?,? WHERE" + mine).bind(row.id, host, crypto.randomUUID(), now, row.id, evidence)
+        : step === "drop-site"
+          ? db.prepare("DELETE FROM sites WHERE space=? AND host=? AND" + mine).bind(row.id, host, row.id, evidence)
+          : db.prepare("UPDATE sites SET enabled=1 WHERE space=? AND host=? AND" + mine).bind(row.id, host, row.id, evidence),
+    ]);
+    if (!logged.meta.changes) throw refuse("This workspace changed somewhere else. Try again.", 409);
+    return c.json({ ok: true });
+  }
+  if (step === "approve-options") {
+    const input = z
+      .object({
+        job: z.string().max(100),
+        n: z.number().int().min(0),
+        hash: z.string().length(64),
+        confirm: z.string().optional(),
+      })
+      .parse(body);
+    const wanted = await db
+      .prepare(
+        `SELECT s.*,j.repository,j.domain,j.environment FROM steps s JOIN jobs j ON j.id=s.job
+         WHERE s.job=? AND s.n=? AND s.space=? AND s.status='pending' AND j.status IN ('queued','running')
+          AND NOT EXISTS(SELECT 1 FROM steps p WHERE p.job=s.job AND p.n<s.n AND p.status<>'done')`,
+      )
+      .bind(input.job, input.n, row.id)
+      .first<Pending>();
+    if (wanted?.action === "change-infrastructure" && !infraOn(c.env)) throw refuse("This server changes no infrastructure.");
+    if (!wanted || gate(wanted.action) === "auto" || wanted.base === null || wanted.target === null)
+      throw refuse("That step is not waiting for approval.");
+    // The person approves the plan on their screen, not whatever replaced it since.
+    if (wanted.hash !== input.hash) throw refuse("The plan changed. Read it again before approving.", 409);
+    const name = wanted.domain || wanted.repository;
+    if (gate(wanted.action) === "confirm" && input.confirm !== name)
+      throw refuse("Type " + name + " exactly to approve this.");
+    const approval: Approval = {
+      id: crypto.randomUUID(),
+      user,
+      space: row.id,
+      job: wanted.job,
+      step: wanted.n,
+      action: wanted.action,
+      repository: wanted.repository,
+      domain: wanted.domain,
+      environment: wanted.environment,
+      base: wanted.base,
+      target: wanted.target,
+      plan: wanted.hash,
+      expires: now + life,
+    };
+    const text = approvalText(approval);
+    const keys = await db.prepare("SELECT id FROM passkeys WHERE user=?").bind(user).all<{ id: string }>();
+    const options = await generateAuthenticationOptions({
+      rpID: here.rp,
+      userVerification: "required",
+      allowCredentials: keys.results,
+    });
+    await db
+      .prepare("INSERT INTO approvals(id,job,n,space,user,text,expires) VALUES(?,?,?,?,?,?,?)")
+      .bind(approval.id, approval.job, approval.step, row.id, user, text, approval.expires)
+      .run();
+    // The browser signs the approval itself, so nobody can change it afterwards.
+    return c.json({ id: approval.id, options: { ...options, challenge: await approvalChallenge(text) } });
+  }
+  if (step === "approve") {
+    const { id, response } = z.object({ id: z.string().max(100), response: signed }).parse(body);
+    const asked = await db
+      .prepare("SELECT * FROM approvals WHERE id=? AND space=? AND user=? AND status='pending' AND expires>?")
+      .bind(id, row.id, user, now)
+      .first<{ job: string; n: number; text: string }>();
+    if (!asked) throw refuse("That approval has expired. Ask again.");
+    const { known, count } = await check(c, here, response, await approvalChallenge(asked.text));
+    if (known.user !== user) throw refuse("That passkey was not accepted.", 401);
+    const detail = await db
+      .prepare("SELECT s.action,s.hash,s.target,j.repository,j.environment FROM steps s JOIN jobs j ON j.id=s.job WHERE s.job=? AND s.n=?")
+      .bind(asked.job, asked.n)
+      .first<{ action: string; hash: string; target: string; repository: string; environment: string }>();
+    // The text holds a random ID, so this hash exists only if this change went through.
+    const evidence = await sha256(asked.text);
+    const mine = " AND EXISTS(SELECT 1 FROM spaces WHERE id=? AND evidence=?)";
+    const [logged, , approved] = await db.batch([
+      await change(db, row, {
+        json: row.data,
+        event: [
+          "Approved " + detail!.action,
+          detail!.repository,
+          detail!.environment,
+          "commit " + detail!.target,
+          "plan " + detail!.hash,
+        ].join(" · "),
+        actor: "account",
+        evidence,
+      }),
+      db
+        .prepare("UPDATE approvals SET status='void' WHERE job=? AND n=? AND id<>? AND status IN ('pending','approved')" + mine)
+        .bind(asked.job, asked.n, id, row.id, evidence),
+      db
+        .prepare("UPDATE approvals SET status='approved',passkey=?,response=? WHERE id=? AND status='pending'" + mine)
+        .bind(known.id, JSON.stringify(response), id, row.id, evidence),
+      count,
+    ]);
+    if (!logged.meta.changes || !approved.meta.changes)
+      throw refuse("This workspace changed somewhere else. Try again.", 409);
+    return c.json({ ok: true });
+  }
+  throw refuse("That request is not valid.");
+});

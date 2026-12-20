@@ -9,6 +9,7 @@ import { Level, Wordmark } from "./parts.tsx";
 import { Seal } from "./seal.tsx";
 import { XenonHeroOrb } from "./orb.tsx";
 import { useOpticalReveals } from "./scroll.ts";
+import { pulseControl, recoilElement, runViewTransition } from "./motion.ts";
 
 const CollimatorStage = lazy(() =>
   import("./collimator.tsx").catch(() => ({
@@ -316,7 +317,7 @@ export function Landing({
                     className={
                       "xe-seg-btn" + (surfaceTab === "cli" ? " active" : "")
                     }
-                    onClick={() => setSurfaceTab("cli")}
+                    onClick={() => runViewTransition(() => setSurfaceTab("cli"))}
                   >
                     Command line
                   </button>
@@ -327,7 +328,7 @@ export function Landing({
                     className={
                       "xe-seg-btn" + (surfaceTab === "mcp" ? " active" : "")
                     }
-                    onClick={() => setSurfaceTab("mcp")}
+                    onClick={() => runViewTransition(() => setSurfaceTab("mcp"))}
                   >
                     MCP client
                   </button>
@@ -453,33 +454,75 @@ export function Landing({
             <div>
               <dt>The log is not a blockchain.</dt>
               <dd>
-                It is a hash chain on one server. Edits show, but whoever runs
-                the server could rebuild the entire log. A receipt you save
-                exposes a rewrite of anything up to that point.
+                It is a hash chain on one server.{" "}
+                {ledger?.publishes
+                  ? "For workspaces in an account, signed checkpoints are published outside it, so rebuilding anything up to the last one would show. Entries after that, and guest workspaces, rely on a receipt you save."
+                  : "Edits show, but whoever runs the server could rebuild the entire log. A receipt you save exposes a rewrite of anything up to that point."}
               </dd>
             </div>
             <div>
               <dt>Cleaning can miss things.</dt>
               <dd>
-                Secrets, emails and paths inside free text are found by
-                pattern. Titles and rule names do reach Gemini when a key is
-                set, so import cleaned reports.
+                Secrets, emails and paths are found by pattern, in reports and
+                in what you type, and an unusual one can slip through. Titles
+                and rule names do reach the model provider when one is
+                connected, so import cleaned reports.
               </dd>
             </div>
             <div>
               <dt>A missing finding is not a fixed one.</dt>
               <dd>
-                A scan can cover less than the last one did. Xenon never closes
+                A scan can cover less than the last one did. Xenon calls a
+                finding likely fixed only when the new scan says it ran that
+                rule on that file, and many scanners do not say. It never closes
                 a ticket because a result disappeared.
               </dd>
             </div>
             <div>
-              <dt>Workspaces are temporary.</dt>
+              <dt>
+                {state.accounts
+                  ? "Guest workspaces are temporary."
+                  : "Workspaces are temporary."}
+              </dt>
               <dd>
-                There are no accounts. A cookie in this browser is the only way
-                into your workspace, and it expires after 30 days.
+                {state.accounts
+                  ? "Without a passkey, a cookie in this browser is the only way in, and it expires after 30 days. A passkey keeps the workspace and its log. Xenon stores no email, so if you lose every passkey, nobody can let you back in."
+                  : "There are no accounts. A cookie in this browser is the only way into your workspace, and it expires after 30 days."}
               </dd>
             </div>
+            {state.accounts && (
+              <div>
+                <dt>A container is not a virtual machine.</dt>
+                <dd>
+                  A runner keeps untrusted code in a container without network
+                  or credentials. It still shares a kernel with the system that
+                  runs Docker, so a kernel flaw could let code out. Use a
+                  separate machine for code you do not trust at all.
+                </dd>
+              </div>
+            )}
+            {state.accounts && (
+              <div>
+                <dt>A test-verified fix can still be wrong.</dt>
+                <dd>
+                  Xenon runs the tests and the scanner itself, but the same
+                  model writes the fix and its new test. Read the pull request
+                  before you merge it. Merged does not mean deployed, and a
+                  site's own word is the only sign of which version it runs.
+                </dd>
+              </div>
+            )}
+            {state.accounts && (
+              <div>
+                <dt>Some infrastructure changes cannot be undone.</dt>
+                <dd>
+                  Xenon marks what a plan deletes or replaces before you approve
+                  it, and going back is another plan that you approve. It cannot
+                  bring back the data something held. A plan shows what
+                  Terraform reports; a provider can do more than it says.
+                </dd>
+              </div>
+            )}
           </dl>
         </section>
 
@@ -616,9 +659,26 @@ function Privacy({ state, finding }: { state: View; finding: Finding }) {
         <p>
           This is the exact record the agent gets when it opens this finding.
           Paths you type into a goal or a question are masked too, and real ones
-          are put back only when the answer reaches you. With no Gemini key,
-          nothing is sent at all.
+          are put back only when the answer reaches you.{" "}
+          {state.engine.source === "rules"
+            ? "No model is connected, so nothing is sent at all."
+            : state.engine.blocked
+              ? "The chosen model cannot run now, so nothing is sent."
+              : "It goes to " + state.engine.name + "."}
         </p>
+        {state.accounts && (
+          <p>
+            Work on code is separate. A runner does it on your own machine, and
+            a coding agent sees a repository only if you allow that repository
+            there. To fix a finding, the model provider you choose on that
+            machine sees the code too. This server gets file names and the
+            model's written summary, not the files or the test output. Longer
+            quotes of code are cut out of that summary; a short one can remain.
+            For a change of infrastructure, this server gets the plan you
+            approve: names, and values that Terraform does not mark as
+            sensitive. It never gets a cloud token or what Terraform printed.
+          </p>
+        )}
       </div>
     </section>
   );
@@ -650,6 +710,8 @@ function Tamper() {
   const [events, setEvents] = useState(sample);
   const [original, setOriginal] = useState<Entry[]>();
   const [now, setNow] = useState<Entry[]>();
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const prevBroken = useRef(-1);
 
   useEffect(() => {
     if (globalThis.crypto?.subtle) void build(sample).then(setOriginal);
@@ -667,6 +729,15 @@ function Tamper() {
   const broken =
     now && original ? now.findIndex((e, i) => e.hash !== original[i].hash) : -1;
 
+  useEffect(() => {
+    if (broken >= 0 && prevBroken.current < 0) {
+      recoilElement(statusRef.current);
+    } else if (broken < 0 && prevBroken.current >= 0) {
+      pulseControl(statusRef.current);
+    }
+    prevBroken.current = broken;
+  }, [broken]);
+
   return (
     <section
       id="verify"
@@ -680,7 +751,7 @@ function Tamper() {
           before it, so a single changed letter breaks that seal and every seal
           after it.
         </p>
-        <p className="tamper-status" role="status">
+        <p ref={statusRef} className="tamper-status" role="status">
           {!globalThis.crypto?.subtle ? (
             "This browser only calculates hashes over HTTPS or on localhost, so the example cannot run here."
           ) : broken < 0 ? (

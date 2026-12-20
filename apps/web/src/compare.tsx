@@ -1,7 +1,15 @@
+import { useRef } from "react";
 import type { View } from "../../../packages/shared/state.ts";
 import { compare, type Finding } from "../../../packages/reports/index.ts";
 import { cleanCopy, verdictFor, verdicts, type Sync } from "./lib.ts";
 import { Findings } from "./parts.tsx";
+import { useStaggerEntrance } from "./motion.ts";
+
+const coverages = {
+  covered: "Scan looked for it",
+  not_covered: "Scan did not look",
+  unknown: "Scan does not say",
+} as const;
 
 const sections = [
   [
@@ -39,14 +47,21 @@ export function Compare({
 }) {
   const diff = state.after && compare(state.findings, state.after),
     v = state.verification;
+  const rootRef = useRef<HTMLDivElement>(null);
+  useStaggerEntrance(
+    rootRef,
+    ".xe-diff-card, .xe-verify-band",
+    diff ? `${diff.missing.length}-${diff.persistent.length}-${diff.added.length}` : "empty",
+  );
 
   return (
-    <div className="xe-stack">
+    <div ref={rootRef} className="xe-stack">
       <div className="page-head">
         <h1>Compare reports</h1>
         <p>
           Load a scan made after your fixes. A finding that disappears is not
-          proof of a fix, so tickets stay open until you confirm them.
+          proof of a fix, so Xenon also shows whether the new scan looked for
+          it. Tickets stay open until you confirm them.
         </p>
       </div>
 
@@ -93,8 +108,12 @@ export function Compare({
             {cleanCopy(v.summary ?? "The fix check finished.")}
           </p>
           <p className="hint">
-            {cleanCopy(v.mode)}. Advice only; no ticket was changed.
-            {v.truncated && " Some findings were not checked."}
+            {cleanCopy(v.mode)}
+            {v.model ? " " + v.model : ""}. Advice only; no ticket was changed.
+            {v.truncated &&
+              " " +
+                cleanCopy(v.stopped ?? "") +
+                " Some findings were not checked."}
           </p>
         </div>
       )}
@@ -127,14 +146,21 @@ export function Compare({
                 onOpen={onOpen}
                 empty={empty}
                 status={(f) => {
-                  const item = verdictFor(v, f.id);
+                  const item = verdictFor(v, f.id),
+                    seen =
+                      key === "missing" ? state.coverage?.[f.id] : undefined;
                   return (
-                    item && (
-                      <>
+                    <>
+                      {item ? (
                         <b>{verdicts[item.verdict] ?? item.verdict}</b>
-                        <span>{cleanCopy(item.note)}</span>
-                      </>
-                    )
+                      ) : (
+                        seen && <b>{coverages[seen.status]}</b>
+                      )}
+                      {item && <span>{cleanCopy(item.note)}</span>}
+                      {seen && !item?.note.includes(seen.reason) && (
+                        <span>{cleanCopy(seen.reason)}</span>
+                      )}
+                    </>
                   );
                 }}
               />

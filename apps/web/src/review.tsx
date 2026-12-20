@@ -12,6 +12,11 @@ import { category, cwes } from "../../../packages/agent/knowledge.ts";
 import { cleanCopy, place, plural, type Sync } from "./lib.ts";
 import { Findings, Level } from "./parts.tsx";
 import { InteractiveConstellation } from "./constellation.tsx";
+import {
+  prefersReducedMotion,
+  useFlipList,
+  useStaggerEntrance,
+} from "./motion.ts";
 
 const goals = ["Prioritize release risk", "Inspect conflicting evidence"];
 const FILTER_LEVELS = [
@@ -25,7 +30,13 @@ const FILTER_LEVELS = [
  * DPR-scaled 2D Canvas radial arc gauge visualizing live severity distribution
  * (Fey / Wiz dark analytics aesthetic, zero inline styles for CSP 'self').
  */
-function SeverityRingChart({ findings }: { findings: Finding[] }) {
+function SeverityRingChart({
+  findings,
+  activeLevel,
+}: {
+  findings: Finding[];
+  activeLevel?: string;
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
   const errorCount = findings.filter((f) => f.level === "error").length;
   const warningCount = findings.filter((f) => f.level === "warning").length;
@@ -34,7 +45,7 @@ function SeverityRingChart({ findings }: { findings: Finding[] }) {
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext?.("2d");
     if (!ctx) return;
 
     const size = canvas.clientWidth || 132;
@@ -42,42 +53,70 @@ function SeverityRingChart({ findings }: { findings: Finding[] }) {
     canvas.width = Math.floor(size * dpr);
     canvas.height = Math.floor(size * dpr);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, size, size);
 
     const cx = size / 2;
     const cy = size / 2;
     const radius = size * 0.4;
     const thickness = 11;
 
-    // Matte recessed background ring
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
-    ctx.lineWidth = thickness;
-    ctx.stroke();
-
     const total = Math.max(1, errorCount + warningCount + noteCount);
     const segments = [
-      { count: errorCount, color: "#fb7185" },
-      { count: warningCount, color: "#fbbf24" },
-      { count: noteCount, color: "#60a5fa" },
+      { key: "error", count: errorCount, color: "#fb7185" },
+      { key: "warning", count: warningCount, color: "#fbbf24" },
+      { key: "note", count: noteCount, color: "#60a5fa" },
     ].filter((s) => s.count > 0);
 
     const gap = segments.length > 1 ? 0.14 : 0;
     const usable = Math.max(0.2, Math.PI * 2 - gap * segments.length);
-    let angle = -Math.PI / 2;
 
-    for (const seg of segments) {
-      const span = (seg.count / total) * usable;
+    const draw = (progress: number) => {
+      ctx.clearRect(0, 0, size, size);
+
+      // Matte recessed background ring
       ctx.beginPath();
-      ctx.arc(cx, cy, radius, angle, angle + span);
-      ctx.strokeStyle = seg.color;
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
       ctx.lineWidth = thickness;
-      ctx.lineCap = "round";
       ctx.stroke();
-      angle += span + gap;
+
+      let angle = -Math.PI / 2;
+      for (const seg of segments) {
+        const span = (seg.count / total) * usable * progress;
+        if (span > 0.004) {
+          const isHot = !activeLevel || activeLevel === seg.key;
+          ctx.beginPath();
+          ctx.arc(cx, cy, radius, angle, angle + span);
+          ctx.strokeStyle = seg.color;
+          ctx.globalAlpha = isHot ? 1 : 0.35;
+          ctx.lineWidth = activeLevel === seg.key ? thickness + 2 : thickness;
+          ctx.lineCap = "round";
+          ctx.stroke();
+        }
+        angle += (seg.count / total) * usable + gap;
+      }
+      ctx.globalAlpha = 1;
+    };
+
+    if (
+      prefersReducedMotion() ||
+      typeof requestAnimationFrame !== "function"
+    ) {
+      draw(1);
+      return;
     }
-  }, [errorCount, warningCount, noteCount]);
+
+    const start = performance.now();
+    const duration = 620;
+    let raf = 0;
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      draw(eased);
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [errorCount, warningCount, noteCount, activeLevel]);
 
   return (
     <div className="xe-ring-wrap">
@@ -107,6 +146,8 @@ export function Review({
   const [hoveredId, setHoveredId] = useState("");
   const [focusedIndex, setFocusedIndex] = useState(-1);
   const searchRef = useRef<HTMLInputElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const proposalsRef = useRef<HTMLDivElement>(null);
 
   const entries = findings.reduce((n, f) => n + f.refs.length, 0);
   const openTickets = tickets.filter((t) => !t.done).length;
@@ -174,9 +215,20 @@ export function Review({
   };
 
   const nextTicketNum = tickets.length + 1;
+  const hoveredFinding = hoveredId
+    ? findings.find((f) => f.id === hoveredId)
+    : undefined;
+  const activeRingLevel = hoveredFinding?.level || level || undefined;
+
+  useStaggerEntrance(
+    rootRef,
+    ".xe-triage-bar, .xe-posture-card, .xe-matrix-card, .xe-trace-band",
+    state.report,
+  );
+  useFlipList(proposalsRef, pending.map((d) => d.id).join(","));
 
   return (
-    <div className="xe-stack">
+    <div ref={rootRef} className="xe-stack">
       {/* Band 1: Open Project Header + Borderless Matte Triage Command Bar */}
       <section className="xe-console-top" aria-label="Release overview">
         <div className="xe-console-head">
@@ -273,10 +325,14 @@ export function Review({
 
           <p className="hint" role="status">
             {busy === "analyze"
-              ? "Reading evidence and ranking priorities. This can take up to 90 seconds."
-              : state.ai
-                ? "Paths are masked before analysis. Only a human reviewer can open or close tickets."
-                : "Deterministic local ranking is active. File paths never leave this server."}
+              ? "The agent is reading evidence. This can take up to 90 seconds."
+              : state.engine.blocked
+                ? state.engine.blocked
+                : state.ai
+                  ? (state.engine.name ?? "The connected model") +
+                    " receives aliased paths and cleaned titles. It cannot open or close tickets."
+                  : "No model is connected, so fixed local rules rank by reported severity. Nothing leaves this server."}{" "}
+            {state.engine.blocked && <a href="#console/connect">Open Connect</a>}
           </p>
         </div>
       </section>
@@ -292,7 +348,10 @@ export function Review({
           </div>
 
           <div className="xe-posture-body">
-            <SeverityRingChart findings={findings} />
+            <SeverityRingChart
+              findings={findings}
+              activeLevel={activeRingLevel}
+            />
 
             <div className="xe-stat-grid">
               <a href="#findings-title" className="xe-stat-tile">
@@ -347,12 +406,17 @@ export function Review({
             </div>
             <div className="xe-meta-cluster">
               <span className="xe-meta-inline">
+                {cleanCopy(run.mode)}
+                {run.model ? " " + run.model : ""} /{" "}
                 {plural(run.trace.length, "step")} /{" "}
                 {run.duration < 100
                   ? "under 0.1 s"
                   : (run.duration / 1000).toFixed(1) + " s"}
                 {run.usage
-                  ? ` / ${(run.usage.input + run.usage.output).toLocaleString("en")} tokens`
+                  ? ` / ${(run.usage.input + run.usage.output).toLocaleString("en")} tokens` +
+                    (run.usage.cost === undefined
+                      ? ""
+                      : ` / about $${run.usage.cost.toFixed(4)}`)
                   : ""}
               </span>
             </div>
@@ -360,8 +424,8 @@ export function Review({
 
           {run.truncated && (
             <p className="alert">
-              The agent reached its step limit, so this run is incomplete. Check
-              the steps before you decide.
+              {cleanCopy(run.stopped ?? "The agent reached its step limit.")}{" "}
+              This run is incomplete. Check the steps before you decide.
             </p>
           )}
 
@@ -398,7 +462,7 @@ export function Review({
           </div>
 
           {pending.length ? (
-            <div className="xe-review-stack">
+            <div ref={proposalsRef} className="xe-review-stack">
               {pending.map((d, idx) => (
                 <Proposal
                   key={(run.id ?? state.report) + d.id}
@@ -509,7 +573,7 @@ function Proposal({
   const [check, setCheck] = useState(draft.check);
 
   return (
-    <article className="proposal">
+    <article className="proposal" data-flip-id={draft.id}>
       <div className="proposal-why">
         <div className="xe-proposal-meta">
           <Level level={finding.level} />

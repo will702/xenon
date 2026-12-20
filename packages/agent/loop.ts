@@ -1,103 +1,122 @@
-export type Settings = {
-  GEMINI_API_KEY?: string;
-  GEMINI_MODEL?: string;
-  GEMINI_THINKING?: string;
-};
-export type Usage = { calls: number; input: number; output: number };
-const transient = [0, 429, 500, 502, 503, 504];
+import { limits } from "./limits.ts";
+import { allowed, type Actor } from "../policy/index.ts";
+import { cost, find } from "../providers/models.ts";
+import {
+  complete,
+  label,
+  ProviderError,
+  type Engine,
+  type Message,
+  type Tool,
+} from "../providers/index.ts";
+export type { Engine };
+export type Usage = { calls: number; input: number; output: number; cost?: number };
+export const stops = {
+  turns: "its step limit",
+  time: "its time limit",
+  requests: "its network request limit",
+  calls: "its tool call limit",
+  tokens: "its token limit",
+  cost: "its cost limit",
+} as const;
+export type Stop = keyof typeof stops;
+/** What the run and the ledger say about who did the work. */
+export const credit = (engine?: Engine) =>
+  engine ? { mode: label(engine), model: engine.model } : { mode: "Local rules" };
 export async function loop(o: {
-  env: Settings;
+  engine: Engine;
+  actor: Actor;
   system: string;
   prompt: string;
-  history?: unknown[];
-  tools: unknown[];
+  history?: Message[];
+  tools: Tool[];
+  /** May return a promise. */
   run: (name: string, args: unknown) => unknown;
   done: () => boolean;
   turns: number;
   ms: number;
-}): Promise<{ usage: Usage; finished: boolean }> {
-  const contents: unknown[] = [
-    ...(o.history ?? []),
-    { role: "user", parts: [{ text: o.prompt }] },
-  ];
-  const budget = AbortSignal.timeout(o.ms);
-  const thinking = o.env.GEMINI_THINKING ? Number(o.env.GEMINI_THINKING) : NaN;
-  const send = async () => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const res = await fetch(
-          "https://generativelanguage.googleapis.com/v1beta/models/" +
-            (o.env.GEMINI_MODEL || "gemini-2.5-flash") +
-            ":generateContent",
-          {
-            method: "POST",
-            signal: AbortSignal.any([budget, AbortSignal.timeout(30000)]),
-            headers: {
-              "x-goog-api-key": o.env.GEMINI_API_KEY!,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              systemInstruction: { role: "system", parts: [{ text: o.system }] },
-              contents,
-              tools: [{ functionDeclarations: o.tools }],
-              toolConfig: { functionCallingConfig: { mode: "ANY" } },
-              ...(Number.isFinite(thinking)
-                ? {
-                    generationConfig: {
-                      thinkingConfig: { thinkingBudget: thinking },
-                    },
-                  }
-                : {}),
-            }),
-          },
-        );
-        if (
-          res.ok ||
-          attempt ||
-          budget.aborted ||
-          !transient.includes(res.status)
-        )
-          return res;
-      } catch {
-        if (attempt || budget.aborted) throw Error("model unavailable");
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-  };
+  caps?: Partial<typeof limits>;
+  code?: boolean;
+  signal?: AbortSignal;
+}): Promise<{ usage: Usage; stopped?: string; error?: Error }> {
+  const caps = { ...limits, ...o.caps };
+  const messages: Message[] = [...(o.history ?? []), { role: "user", text: o.prompt }];
+  const budget = o.signal ? AbortSignal.any([AbortSignal.timeout(o.ms), o.signal]) : AbortSignal.timeout(o.ms);
   const usage: Usage = { calls: 0, input: 0, output: 0 };
-  let finished = false;
-  for (let step = 0; step < o.turns && !finished; step++) {
-    const res = await send();
-    if (!res.ok) throw Error("model unavailable");
-    const body = (await res.json()) as {
-      candidates?: {
-        content?: {
-          parts?: { functionCall?: { name: string; args: unknown; id?: string } }[];
-        };
-      }[];
-      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-    };
-    usage.calls++;
-    usage.input += body.usageMetadata?.promptTokenCount ?? 0;
-    usage.output += body.usageMetadata?.candidatesTokenCount ?? 0;
-    const turn = body.candidates?.[0]?.content;
-    if (!turn?.parts?.length) throw Error("no tool");
-    contents.push(turn);
-    const parts = [];
-    for (const { functionCall: call } of turn.parts) {
-      if (!call) continue;
-      if (finished) break;
-      parts.push({
-        functionResponse: {
-          id: call.id,
-          name: call.name,
-          response: o.run(call.name, call.args),
+  let requests = 0,
+    calls = 0,
+    reminded = false;
+  const spent = () => usage.input + usage.output;
+  const over = (): Stop | undefined =>
+    budget.aborted
+      ? "time"
+      : requests >= caps.requests
+        ? "requests"
+        : calls >= caps.calls
+          ? "calls"
+          : spent() >= caps.tokens
+            ? "tokens"
+            : (usage.cost ?? 0) >= caps.cost
+              ? "cost"
+              : undefined;
+  const halt = (stop: Stop) => ({
+    usage,
+    stopped: "The agent reached " + stops[stop] + ".",
+  });
+  for (let step = 0; step < o.turns; step++) {
+    const stop = over();
+    if (stop) return halt(stop);
+    let reply;
+    try {
+      reply = await complete(
+        o.engine,
+        {
+          system: o.system,
+          messages,
+          tools: o.tools,
+          code: o.code,
+          force: find(o.engine)?.force ?? o.engine.provider === "gemini",
+          maxOutput: Math.min(caps.output, caps.tokens - spent()),
         },
-      });
+        { signal: budget, onRequest: () => requests++ },
+      );
+    } catch (cause) {
+      if (budget.aborted) return halt("time");
+      const error = cause instanceof ProviderError ? cause : new ProviderError("reply");
+      return { usage, stopped: error.message, error };
     }
-    if (!parts.length) throw Error("no tool");
-    contents.push({ role: "user", parts });
-    finished = o.done();
+    usage.calls++;
+    usage.input += reply.usage?.input ?? 0;
+    usage.output += reply.usage?.output ?? 0;
+    const price = reply.usage && cost(o.engine, reply.usage);
+    if (price !== undefined) usage.cost = (usage.cost ?? 0) + price;
+    messages.push({ role: "assistant", text: reply.text, raw: reply.raw });
+    // Without usage the token and cost limits cannot work.
+    if (!reply.usage || reply.cut || (!reply.calls.length && reminded)) {
+      const error = new ProviderError(reply.usage ? "reply" : "usage");
+      return { usage, stopped: error.message, error };
+    }
+    if (!reply.calls.length) {
+      reminded = true;
+      messages.push({ role: "user", text: "Answer only by calling one of the tools." });
+      continue;
+    }
+    reminded = false;
+    const results = [];
+    for (const call of reply.calls) {
+      calls++;
+      // Every call needs a result, even one that comes after the work is done.
+      const output = o.done()
+        ? { error: "already finished" }
+        : calls > caps.calls
+          ? { error: "tool call limit reached" }
+          : allowed(o.actor, call.name)
+            ? await o.run(call.name, call.args)
+            : { error: "not allowed: " + call.name.slice(0, 40) };
+      results.push({ id: call.id, name: call.name, output });
+    }
+    messages.push({ role: "tool", results });
+    if (o.done()) return { usage };
   }
-  return { usage, finished };
+  return halt("turns");
 }

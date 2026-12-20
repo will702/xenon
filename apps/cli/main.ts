@@ -90,14 +90,15 @@ async function main() {
     }
     return summary;
   }
+  if (cmd === "runner") return (await import("./runner.ts")).runner(args);
   if (cmd === "findings" || cmd === "tickets")
     return (await client().state())[cmd];
   throw Error(
-    "xenon login | import file | analyze [goal] [--max n] | verify | scan [--target dir] [--import|--follow-up] [semgrep|trivy|npm-audit…] | findings | tickets | compare before after",
+    "xenon login | import file | analyze [goal] [--max n] | verify | scan [--target dir] [--import|--follow-up] [semgrep|trivy|npm-audit…] | findings | tickets | compare before after | runner",
   );
 }
 main()
-  .then((x) => console.log(JSON.stringify(x, null, 2)))
+  .then((x) => x === undefined || console.log(JSON.stringify(x, null, 2)))
   .catch((e) => {
     console.error(e.message);
     process.exitCode = 1;

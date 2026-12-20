@@ -1,0 +1,28 @@
+<!doctype html><html lang="id"><meta charset="utf-8"><title>Xenon, poster</title>
+<link rel="stylesheet" href="xenon.css">
+<style>
+body { width:1080px; height:1350px; position:relative; overflow:hidden; }
+.art { position:absolute; width:760px; right:-190px; top:-165px; }
+.top { position:absolute; left:72px; right:72px; top:64px; display:flex; justify-content:space-between; align-items:center; font-size:24px; }
+.brand { display:flex; gap:14px; align-items:center; font-family:var(--serif); font-size:40px; }
+.brand img { width:44px; }
+h1 { position:absolute; left:72px; top:606px; font-size:118px; line-height:.98; }
+.lead { position:absolute; left:72px; top:862px; width:936px; font:400 31px/1.4 var(--serif); color:var(--soft); }
+ol { position:absolute; left:72px; right:72px; top:980px; display:grid; grid-template-columns:1fr 1fr 1fr; gap:36px; list-style:none; border-top:1px solid var(--rule); padding-top:24px; }
+ol b { display:block; font:400 30px/1.2 var(--serif); margin-bottom:6px; }
+ol code { white-space:nowrap; } ol span { font-size:21px; line-height:1.4; color:var(--soft); }
+.foot { position:absolute; left:72px; right:72px; bottom:48px; display:flex; justify-content:space-between; align-items:flex-end; }
+.foot p { font-size:24px; line-height:1.5; } .foot small { font-size:19px; color:var(--soft); display:block; margin-top:8px; }
+.foot svg { width:140px; height:140px; display:block; }
+</style>
+<div class="art">{{hero}}</div>
+<div class="top"><div class="brand"><img src="../../../apps/web/public/icon.svg" alt="">Xenon</div></div>
+<h1>24 entri laporan.<br>6 temuan unik.</h1>
+<p class="lead">Agen menyusun prioritas keamanan rilis. Tim Anda memutuskan, dan setiap keputusan tercatat dalam log tersegel.</p>
+<ol>
+<li><b>Jalur disamarkan</b><span>Gemini membaca <code>file-01.ts</code>, bukan lokasi berkas asli.</span></li>
+<li><b>Manusia memutuskan</b><span>Dari 3 usulan contoh, 2 menjadi tiket dan 1 ditolak.</span></li>
+<li><b>Log tersegel</b><span>Entri yang diubah merusak segelnya dan semua segel sesudahnya.</span></li>
+</ol>
+<div class="foot"><div><p>Coba di xenon.willson2016pos.workers.dev<br>Pindai untuk membuka repositori</p><small>Tech League 2026, Software Development. Angka dari data sintetis PasarKita.<br>Draf. Tim ______________________</small></div>{{qr}}</div>
+</html>

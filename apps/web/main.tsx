@@ -168,7 +168,10 @@ function App() {
   return (
     <>
       <div className="xe-film-grain" aria-hidden="true" />
-      <div className={"console" + (chat ? " with-chat" : "")}>
+      <div
+        className={"console" + (chat ? " with-chat" : "")}
+        data-busy={busy ? "true" : undefined}
+      >
         <a
           className="skip"
           href="#main"
@@ -281,7 +284,7 @@ function App() {
             <LedgerPage ledger={ledger} project={state.project} />
           )}
           {page === "connect" && (
-            <Connect ai={state.ai} secret={secret} busy={busy} sync={sync} />
+            <Connect state={state} secret={secret} busy={busy} sync={sync} />
           )}
         </main>
 

@@ -1,0 +1,953 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { approvalChallenge, approvalText, readApproval } from "../packages/jobs/approval.ts";
+import type { Fix } from "../packages/agent/fix.ts";
+import { github, type Pull } from "../packages/runner/github.ts";
+import { pullText } from "../packages/runner/pull.ts";
+import { changes, infraPlan, readInfra, refusal, traces } from "../packages/runner/infra.ts";
+import { available, openSandbox } from "../packages/runner/sandbox.ts";
+import { openRepo } from "../packages/runner/git.ts";
+import { project } from "../packages/runner/session.ts";
+import { supervisor, type Call, type Identity } from "../packages/runner/supervisor.ts";
+import { sha256, verifyChain } from "../packages/shared/seal.ts";
+import { harness, jar } from "./harness.ts";
+import { passkey } from "./passkey.ts";
+import { site as fakeSite } from "./site.ts";
+const origin = "http://localhost";
+const on = { XENON_FEATURES: "accounts,jobs,sites,infra", XENON_ORIGIN: origin };
+const read = async (res: Response) => (await res.json()) as any;
+const tops: string[] = [];
+afterEach(() => tops.splice(0).forEach((t) => rmSync(t, { recursive: true, force: true })));
+const sh = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" }).trim();
+async function setup() {
+  const h = harness(on),
+    web = jar(h),
+    key = passkey(origin);
+  await web.go("session", {});
+  await web.go("account/register", key.create(await read(await web.go("account/register-options", { name: "t" }))));
+  const post = (path: string, body: object, bearer?: string) =>
+    h.app.request("http://localhost/api/runner/" + path, {
+      method: "POST", body: JSON.stringify(body),
+      headers: { "content-type": "application/json", ...(bearer ? { authorization: "Bearer " + bearer } : {}) },
+    }, h.env);
+  const { code } = await read(await web.go("jobs/pair", { name: "laptop" }));
+  const me = (await read(await post("pair", { code }))) as Identity;
+  // A repository, a remote and one commit waiting on a xenon branch.
+  const top = mkdtempSync(join(tmpdir(), "xenon-runner-"));
+  tops.push(top);
+  const source = join(top, "source"), remote = join(top, "remote.git"), home = join(top, "home");
+  mkdirSync(source);
+  sh(source, "init", "-q");
+  writeFileSync(join(source, "a"), "a");
+  sh(source, "add", "-A");
+  sh(source, "commit", "-qm", "one");
+  sh(top, "clone", "-q", "--bare", source, remote);
+  const projects = { shop: project.parse({ source, remote }) };
+  const repo = await openRepo(join(home, "repos", (await sha256(source)).slice(0, 32)), source);
+  const save = async (from: string, file: string) => {
+    const w = await repo.work(from);
+    await w.edit([{ path: file, content: file }]);
+    return w.commit("xenon/f", file);
+  };
+  const commit = await save(await repo.fetch(), "fix");
+  const call: Call = async (step, body) => {
+    const res = await post(step, body, me.key), out = await read(res);
+    if (!res.ok) throw Error(out.error);
+    return out;
+  };
+  const logs: string[] = [];
+  const make = (c: Call = call, identity = me) => supervisor({ me: identity, call: c, home, projects, log: (l) => logs.push(l) });
+  const jobs = async () => (await read(await web.go("jobs"))).jobs as any[];
+  const approve = async (job: string) => {
+    const [step] = (await jobs()).find((j) => j.id === job).steps;
+    const { id, options } = await read(await web.go("jobs/approve-options", { job, n: 0, hash: step.hash }));
+    expect((await web.go("jobs/approve", { id, response: key.get(options) })).status).toBe(200);
+  };
+  const live = () => repo.live(remote, "xenon/f");
+  return { h, web, key, post, code, me, top, remote, repo, save, commit, call, make, jobs, approve, live, logs, home, projects };
+}
+it("pairs once, with a fresh passkey check, and stops when revoked", async () => {
+  const s = await setup();
+  expect((await s.post("pair", { code: s.code })).status).toBe(401);
+  expect(s.me.passkeys).toEqual([{ id: s.key.id, key: expect.any(String) }]);
+  const stored = JSON.stringify(s.h.db.prepare("SELECT * FROM runners").all());
+  expect(stored).not.toContain(s.me.key);
+  // Nobody else can use the runner's door, and the runner cannot use any other.
+  for (const bearer of [undefined, "xr_wrong", "x"]) expect((await s.post("claim", {}, bearer)).status).toBe(401);
+  for (const step of ["approve", "pair-more", "cancel", "revoke", "constructor"])
+    expect((await s.post(step, {}, s.me.key)).status, step).toBe(403);
+  for (const path of ["state", "jobs", "jobs/approve", "account/remove"]) {
+    const res = await s.h.app.request("http://localhost/api/" + path, { method: path === "state" ? "GET" : "POST", body: path === "state" ? undefined : "{}", headers: { "content-type": "application/json", authorization: "Bearer " + s.me.key } }, s.h.env);
+    expect(res.status, path).toBe(401);
+  }
+  s.h.db.exec("UPDATE sessions SET verified=0");
+  expect((await s.web.go("jobs/pair", { name: "x" })).status).toBe(403);
+  expect((await s.web.go("jobs/revoke", { id: s.me.id })).status).toBe(200);
+  expect((await s.post("claim", {}, s.me.key)).status).toBe(401);
+  const proof = await read(await s.web.go("proof"));
+  expect(proof.entries.map((e: any) => e.event)).toEqual(expect.arrayContaining(["Runner paired · laptop", "Runner revoked · laptop"]));
+  expect(await verifyChain(proof.entries, proof.state)).toMatchObject({ ok: true });
+  expect(JSON.stringify(proof)).not.toContain(s.me.key);
+});
+it("shows every file, and warns about those that run by themselves", async () => {
+  const s = await setup();
+  const w = await s.repo.work(s.commit);
+  await w.edit([{ path: ".github/workflows/x.yml", content: "on: push" }, { path: "a", content: null }, { path: "b\u202ec", content: "x" }]);
+  await w.commit("xenon/f", "more");
+  const { plan, diff } = await s.make().propose("shop", "xenon/f");
+  expect(plan).toMatch(/CAREFUL[^\n]*\n  A \.github\/workflows\/x\.yml\n\nFiles changed: 4\n/);
+  expect(plan).toContain("\n  D a\n");
+  expect(plan).toContain('  A "b');
+  expect(diff).toContain("+on: push");
+  expect((await s.jobs())[0].steps[0].plan).toBe(plan);
+});
+it("refuses a signed push that nobody asked for on this machine", async () => {
+  const s = await setup(), r = s.make();
+  const { job } = await r.propose("shop", "xenon/f");
+  await s.approve(job);
+  rmSync(join(s.home, "asked"), { recursive: true });
+  await r.once();
+  expect(await s.live()).toBeUndefined();
+  expect(s.logs.join()).toContain("Nobody asked");
+});
+it("leaves a job to the runner that asked for it", async () => {
+  const s = await setup(), r = s.make();
+  const { code } = await read(await s.web.go("jobs/pair", { name: "other" }));
+  const other = await read(await s.post("pair", { code }));
+  const { job } = await r.propose("shop", "xenon/f");
+  await s.approve(job);
+  expect((await read(await s.post("claim", {}, other.key))).step).toBeNull();
+  const dies: Call = async (what, body) => (what === "finish" ? Promise.reject(Error("killed")) : s.call(what, body));
+  await s.make(dies).once();
+  s.h.db.exec("UPDATE steps SET lease=1");
+  expect((await read(await s.post("unknown", {}, other.key))).steps).toEqual([]);
+  expect((await s.post("settle", { job, n: 0, happened: false, evidence: "x" }, other.key)).status).toBe(403);
+  // Once that runner is gone, another one may look.
+  await s.web.go("jobs/revoke", { id: s.me.id });
+  expect((await read(await s.post("unknown", {}, other.key))).steps).toHaveLength(1);
+});
+it("calls a push that broke off unknown, not failed", async () => {
+  const s = await setup(), r = s.make();
+  const { job } = await r.propose("shop", "xenon/f");
+  await s.approve(job);
+  // The remote disappears between the last check and the push.
+  await s.make(async (what, body) => {
+    const out = await s.call(what, body);
+    if (what === "authorize") renameSync(s.remote, s.remote + ".away");
+    return out;
+  }).once();
+  expect((await s.jobs())[0].status).toBe("running");
+  renameSync(s.remote + ".away", s.remote);
+  s.h.db.exec("UPDATE steps SET lease=1");
+  await r.recover();
+  expect((await s.jobs())[0].status).toBe("failed");
+});
+it("pushes only after approval, and only once", async () => {
+  const s = await setup(), r = s.make();
+  const { job } = await r.propose("shop", "xenon/f");
+  expect(await r.once()).toBe(false);
+  expect(await s.live()).toBeUndefined();
+  await s.approve(job);
+  expect(await r.once()).toBe(true);
+  expect(await s.live()).toBe(s.commit);
+  expect((await s.jobs())[0].status).toBe("done");
+  expect(await r.once()).toBe(false);
+  await expect(r.propose("shop", "xenon/f")).rejects.toThrow("pushed already");
+  for (const name of ["nope", "constructor"]) await expect(r.propose(name, "xenon/f")).rejects.toThrow("no remote");
+});
+it("does not push when the branch moved after approval", async () => {
+  for (const where of ["here", "there"]) {
+    const s = await setup(), r = s.make();
+    const { job } = await r.propose("shop", "xenon/f");
+    await s.approve(job);
+    if (where === "here") await s.save(s.commit, "more");
+    else sh(s.remote, "update-ref", "refs/heads/xenon/f", "HEAD");
+    const before = await s.live();
+    await r.once();
+    expect(await s.live()).toBe(before);
+    expect((await s.jobs())[0].status).toBe("failed");
+  }
+});
+it("refuses everything a dishonest server can forge", async () => {
+  const s = await setup();
+  const { job } = await s.make().propose("shop", "xenon/f");
+  await s.approve(job);
+  const step = (await s.call("claim", {})).step;
+  const { approval } = await s.call("approval", step);
+  const stranger = passkey(origin);
+  const a = readApproval(approval.text);
+  const sign = async (text: string, who: ReturnType<typeof passkey>, at = origin) => ({ text, response: who.get({ challenge: await approvalChallenge(text) }, at) });
+  const past = approvalText({ ...a, expires: Date.now() - 1 });
+  const other = approvalText({ ...a, target: "c".repeat(40) });
+  const plan = step.plan.replace(s.remote, join(s.top, "elsewhere.git"));
+  const lies: [string, object, object][] = [
+    ["no approval", step, { approval: null }],
+    ["unknown passkey", step, { approval: await sign(approval.text, stranger) }],
+    ["unknown passkey under a known name", step, { approval: { ...(await sign(approval.text, stranger)), response: { ...(await sign(approval.text, stranger)).response, id: s.key.id, rawId: s.key.id } } }],
+    ["changed text", step, { approval: { ...approval, text: approvalText({ ...a, expires: a.expires + 1 }) } }],
+    ["expired", step, { approval: await sign(past, s.key) }],
+    ["another commit", step, { approval: await sign(other, s.key) }],
+    ["another site", step, { approval: await sign(approval.text, s.key, "https://evil.example") }],
+    ["garbage", step, { approval: { text: "{}", response: {} } }],
+    ["another remote", { ...step, plan, repository: join(s.top, "elsewhere.git") }, { approval }],
+    ["an action it does not know", { ...step, action: "deploy" }, { approval }],
+    ["another job", { ...step, job: "other" }, { approval }],
+    ["a hidden file", { ...step, plan: step.plan.replace("  A fix", "  A README.md") }, { approval }],
+  ];
+  for (const [name, given, answer] of lies) {
+    const asked: string[] = [];
+    await s.make(async (what) => {
+      asked.push(what);
+      return what === "claim" ? { step: given } : what === "approval" ? answer : { ok: true };
+    }).once();
+    expect(asked, name).not.toContain("authorize");
+    expect(await s.live(), name).toBeUndefined();
+  }
+  // Even a plan that was asked for and signed has to match the commit.
+  const hiding = step.plan.replace("  A fix", "  A README.md"),
+    hash = await sha256(hiding);
+  writeFileSync(join(s.home, "asked", hash), "");
+  const signed = await sign(approvalText({ ...a, plan: hash }), s.key);
+  await s.make(async (what) => (what === "claim" ? { step: { ...step, plan: hiding } } : what === "approval" ? { approval: signed } : { ok: true })).once();
+  expect(await s.live()).toBeUndefined();
+  // The real one works, but this machine will not use it twice even if the server says yes.
+  const replay: Call = async (what) => (what === "claim" ? { step } : what === "approval" ? { approval } : { ok: true });
+  await s.make(replay).once();
+  expect(await s.live()).toBe(s.commit);
+  sh(s.remote, "update-ref", "-d", "refs/heads/xenon/f");
+  await s.make(replay).once();
+  expect(await s.live()).toBeUndefined();
+});
+it("never repeats a push after a crash, and reads the remote instead", async () => {
+  for (const [landed, status] of [[true, "done"], [false, "failed"]] as const) {
+    const s = await setup(), r = s.make();
+    const { job } = await r.propose("shop", "xenon/f");
+    await s.approve(job);
+    // Killed right after the approval was used: with or without the push having landed.
+    const dies: Call = async (what, body) => {
+      if (what === "finish") throw Error("killed");
+      const out = await s.call(what, body);
+      if (what === "authorize" && !landed) throw Error("killed");
+      return out;
+    };
+    await s.make(dies).once();
+    expect(await s.live()).toBe(landed ? s.commit : undefined);
+    s.h.db.exec("UPDATE steps SET lease=1");
+    expect(await r.once()).toBe(false);
+    expect((await s.jobs())[0].status).toBe("unknown");
+    await r.recover();
+    expect((await s.jobs())[0].status).toBe(status);
+    expect(await r.once()).toBe(false);
+    expect(await s.live()).toBe(landed ? s.commit : undefined);
+  }
+});
+it("stays unknown when someone else moved the branch", async () => {
+  const s = await setup(), r = s.make();
+  const { job } = await r.propose("shop", "xenon/f");
+  await s.approve(job);
+  await s.make(async (what, body) => {
+    if (what === "finish") throw Error("killed");
+    return s.call(what, body);
+  }).once();
+  sh(s.remote, "update-ref", "refs/heads/xenon/f", "HEAD");
+  s.h.db.exec("UPDATE steps SET lease=1");
+  await r.recover();
+  expect((await s.jobs())[0].status).toBe("unknown");
+  expect(s.logs.join()).toContain("Someone moved");
+});
+
+const result = (s: Awaited<ReturnType<typeof setup>>, extra: Partial<Fix> = {}): Fix => ({
+  mode: "Anthropic", model: "test-model", finding: "XE-101", path: "fix", base: s.commit, state: "test-verified", branch: "xenon/f", commit: s.commit,
+  reproduced: true, cause: "the cause", summary: "the change", risk: "the risk", attempts: [], usage: { calls: 1, input: 1, output: 1 },
+  told: { cause: "the cause", summary: "the change", risk: "the risk", reasons: extra.reasons },
+  proofs: [{ check: "Whole suite", ok: true, detail: "secret source line", tree: s.commit }], ...extra,
+});
+/** GitHub, as far as one pull request needs it. */
+function hub(s: Awaited<ReturnType<typeof setup>>) {
+  const state = { pull: undefined as Pull | undefined, opened: 0, body: "", fail: "" };
+  return {
+    state,
+    api: {
+      parts: () => ({ owner: "o", repo: "r" }),
+      find: async () => state.pull,
+      async open(_: string, p: { body: string }) {
+        if (state.fail === "before") throw Error("GitHub answered 502.");
+        state.opened++;
+        state.body = p.body;
+        state.pull = { number: 1, url: "https://github.com/o/r/pull/1", state: "open", head: (await s.live())! };
+        if (state.fail === "after") throw Error("fetch failed");
+        return state.pull;
+      },
+    },
+  };
+}
+async function withFix(project = {}, extra: Partial<Fix> = {}) {
+  const s = await setup(), g = hub(s);
+  Object.assign(s.projects.shop, project);
+  const boss = (c: Call = s.call) => supervisor({ me: s.me, call: c, home: s.home, projects: s.projects, hub: g.api, log: (l) => s.logs.push(l) });
+  const r = boss();
+  await r.record("shop", { title: "rule in file" }, result(s, extra));
+  const states = async () => (await read(await s.web.go("jobs"))).fixes[0].states.map((v: any) => v.state);
+  return { s, g, r, boss, states };
+}
+it("opens a pull request after one approval, then notices the merge", async () => {
+  const { s, g, r, states } = await withFix();
+  expect(await states()).toEqual(["patched", "test-verified"]);
+  const { job, plan } = await r.propose("shop", "xenon/f", "open-pr");
+  expect(plan).toContain("Pull request into: main\nTitle: fix: rule in file\nState: test-verified\nDescription SHA-256: ");
+  await r.once();
+  expect(await s.live()).toBeUndefined();
+  await s.approve(job!);
+  await r.once();
+  expect(await s.live()).toBe(s.commit);
+  expect(g.state.opened).toBe(1);
+  expect(await states()).toEqual(["patched", "test-verified", "proposed"]);
+  await r.watch();
+  expect(await states()).toHaveLength(3);
+  Object.assign(g.state.pull!, { state: "closed", merged: "d".repeat(40) });
+  await r.watch();
+  await r.watch();
+  expect(await states()).toEqual(["patched", "test-verified", "proposed", "merged"]);
+  const proof = await read(await s.web.go("proof"));
+  expect(await verifyChain(proof.entries, proof.state)).toMatchObject({ ok: true });
+  expect(proof.entries.filter((e: any) => /^Fix /.test(e.event)).map((e: any) => e.event.split(" · ")[0])).toEqual(["Fix test-verified", "Fix proposed", "Fix merged"]);
+  // Output of the checks never reaches the server, but it is in the pull request.
+  expect(JSON.stringify(Object.fromEntries(["fixes", "proofs", "history", "steps"].map((t) => [t, s.h.db.prepare("SELECT * FROM " + t).all()])))).not.toContain("secret source line");
+  expect(g.state.body).toContain("secret source line");
+});
+it("never opens a second pull request, whatever breaks off", async () => {
+  for (const [fail, status, opened] of [["after", "done", 1], ["before", "failed", 0]] as const) {
+    const { s, g, r } = await withFix();
+    const { job } = await r.propose("shop", "xenon/f", "open-pr");
+    await s.approve(job!);
+    g.state.fail = fail;
+    await r.once();
+    expect((await s.jobs())[0].status, fail).toBe("running");
+    s.h.db.exec("UPDATE steps SET lease=1");
+    await r.recover();
+    expect((await s.jobs())[0].status, fail).toBe(status);
+    expect(g.state.opened).toBe(opened);
+    // The branch is there already; asking again only opens what is missing.
+    if (!opened) {
+      g.state.fail = "";
+      const again = await r.propose("shop", "xenon/f", "open-pr");
+      await s.approve(again.job!);
+      await r.once();
+      expect(g.state.opened).toBe(1);
+    }
+  }
+});
+it("refuses a pull request whose description changed after approval", async () => {
+  const { s, g, r } = await withFix();
+  const { job } = await r.propose("shop", "xenon/f", "open-pr");
+  await s.approve(job!);
+  const file = join(s.home, "fixes", s.commit + ".json");
+  writeFileSync(file, JSON.stringify({ fix: "x", project: "shop", title: "rule in file", result: result(s, { cause: "another cause" }) }));
+  await r.once();
+  expect(g.state.opened).toBe(0);
+  expect(await s.live()).toBeUndefined();
+});
+it("opens pull requests by itself only for verified fixes where the owner allowed it", async () => {
+  const yes = await withFix({ automaticPr: true });
+  expect((await yes.r.propose("shop", "xenon/f", "open-pr")).done).toContain("Opened");
+  expect(yes.g.state.opened).toBe(1);
+  // A plain push still asks.
+  await yes.s.save(yes.s.commit, "more");
+  expect((await yes.r.propose("shop", "xenon/f")).job).toBeTruthy();
+  const unproven = await withFix({ automaticPr: true }, { state: "patched" });
+  expect((await unproven.r.propose("shop", "xenon/f", "open-pr")).plan).toContain("NOT VERIFIED");
+  expect(await unproven.s.live()).toBeUndefined();
+  const risky = await withFix({ automaticPr: true });
+  const w = await risky.s.repo.work(risky.s.commit);
+  await w.edit([{ path: "package.json", content: "{}" }]);
+  const commit = await w.commit("xenon/f", "x");
+  await risky.r.record("shop", { title: "t" }, result(risky.s, { commit }));
+  expect((await risky.r.propose("shop", "xenon/f", "open-pr")).job).toBeTruthy();
+  expect(await risky.s.live()).toBeUndefined();
+});
+it("lets only the owner judge a false positive, once", async () => {
+  const { s } = await withFix({}, { state: "false-positive", commit: undefined, branch: undefined, reasons: "not reachable" });
+  const [f] = (await read(await s.web.go("jobs"))).fixes;
+  expect(f).toMatchObject({ reasons: "not reachable", verdict: null, states: [] });
+  expect((await s.post("judge", { fix: f.id, accept: true }, s.me.key)).status).toBe(403);
+  expect((await s.web.go("jobs/judge", { fix: f.id, accept: true })).status).toBe(200);
+  expect((await s.web.go("jobs/judge", { fix: f.id, accept: false })).status).toBe(400);
+  // A runner cannot claim states it has no business with, or another runner's fix.
+  for (const state of ["test-verified", "deployed", "production-verified"])
+    expect((await s.post("reached", { fix: f.id, state, commit: s.commit, evidence: "x" }, s.me.key)).status).toBe(400);
+  expect((await s.post("reached", { fix: f.id, state: "merged", commit: s.commit, evidence: "x" }, s.me.key)).status).toBe(400);
+});
+it("keeps what a model wrote from acting on GitHub", async () => {
+  const s = await setup();
+  const nasty = "@everyone fixes #12 ![x](https://evil.example/p.png) <img src=x> GH-3\n# Heading";
+  const { body } = pullText({ fix: "f", project: "p", title: "t", result: result(s, { cause: nasty, proofs: [{ check: "Whole suite", ok: true, tree: s.commit, detail: "````\n</details> @me" }] }) }, [["M", "a`b"]]);
+  const cause = body.split("## Change")[0];
+  expect(cause).not.toMatch(/@everyone|#12|!\[|<img|https:\/\/|GH-3|^# /m);
+  expect(body).toContain("`````text\n````\n</details> @me\n`````");
+});
+it("sends the GitHub token only to GitHub, and only for its own host", async () => {
+  const asked: [string, RequestInit][] = [];
+  const raw = { number: 1, html_url: "https://github.com/o/r/pull/1", state: "open", head: { sha: "a".repeat(40) }, merged_at: null, merge_commit_sha: "b".repeat(40) };
+  const send = (async (url: string, init: RequestInit) => (asked.push([url, init]), Response.json(init.method === "GET" ? [raw] : raw))) as unknown as typeof fetch;
+  const api = github({ host: "github.com", value: "synthetic" }, send);
+  // An open pull request has a merge commit too. It is not merged.
+  expect(await api.find("https://github.com/o/r.git", "xenon/f", "main")).toEqual({ number: 1, url: raw.html_url, state: "open", head: raw.head.sha });
+  expect(asked[0][0]).toBe("https://api.github.com/repos/o/r/pulls?head=o%3Axenon%2Ff&base=main&state=all");
+  for (const bad of ["https://github.com.evil.example/o/r", "https://github.com/o/r/../../x", "/local/path", "https://example.com/o/r"])
+    await expect(api.find(bad, "b", "main"), bad).rejects.toThrow("github.com");
+  await expect(github({ host: "example.com", value: "x" }, send).find("https://github.com/o/r", "b", "main")).rejects.toThrow("XENON_GIT_TOKEN");
+  expect(asked).toHaveLength(1);
+});
+
+it("can ask again when the server or the first try broke off", async () => {
+  const s = await setup(), g = hub(s);
+  const boss = (c: Call) => supervisor({ me: s.me, call: c, home: s.home, projects: s.projects, hub: g.api });
+  const down: Call = async (step, body) => {
+    if (step === "fixed") throw Error("offline");
+    return s.call(step, body);
+  };
+  await expect(boss(down).record("shop", { title: "t" }, result(s))).rejects.toThrow("offline");
+  // The commit is recorded here, so the server hears of it when the pull request is asked for.
+  const { job } = await boss(s.call).propose("shop", "xenon/f", "open-pr");
+  await s.approve(job!);
+  await boss(s.call).once();
+  expect(g.state.opened).toBe(1);
+  expect((await read(await s.web.go("jobs"))).fixes[0].states).toHaveLength(3);
+});
+it("finishes an automatic pull request that broke off, and asks a person when more than the finding changed", async () => {
+  const a = await withFix({ automaticPr: true });
+  a.g.state.fail = "before";
+  await expect(a.r.propose("shop", "xenon/f", "open-pr")).rejects.toThrow("may or may not");
+  a.g.state.fail = "";
+  // The push landed, so this is another plan, and the branch is there already.
+  await a.r.propose("shop", "xenon/f", "open-pr");
+  expect(a.g.state.opened).toBe(1);
+  const b = await withFix({ automaticPr: true }, { path: "another" });
+  expect((await b.r.propose("shop", "xenon/f", "open-pr")).job).toBeTruthy();
+  expect(await b.s.live()).toBeUndefined();
+});
+it("takes only the merge of its own pull request", async () => {
+  const { s, g, r, states } = await withFix({ automaticPr: true });
+  await r.propose("shop", "xenon/f", "open-pr");
+  g.state.pull = { number: 9, url: "https://github.com/o/r/pull/9", state: "closed", head: s.commit, merged: "d".repeat(40) };
+  await r.watch();
+  expect(await states()).not.toContain("merged");
+});
+
+it("uses a pull request that is open already, and takes no state out of order", async () => {
+  const { s, g, r, states } = await withFix();
+  const [{ id }] = (await read(await s.web.go("jobs"))).fixes;
+  const claim = async (state: string, commit: string) => (await s.post("reached", { fix: id, state, commit, evidence: "https://github.com/o/r/pull/7" }, s.me.key)).status;
+  expect(await claim("proposed", "d".repeat(40))).toBe(400);
+  expect(await claim("merged", s.commit)).toBe(400);
+  expect(await states()).toEqual(["patched", "test-verified"]);
+  const { job } = await r.propose("shop", "xenon/f", "open-pr");
+  await s.approve(job!);
+  g.state.pull = { number: 7, url: "https://github.com/o/r/pull/7", state: "open", head: s.commit };
+  await r.once();
+  expect(g.state.opened).toBe(0);
+  expect(await states()).toEqual(["patched", "test-verified", "proposed"]);
+});
+/** A merged fix, a site that runs some commit, and a probe for the finding. */
+async function inProduction() {
+  const f = await withFix();
+  const { s, g } = f;
+  const pages: Parameters<typeof fakeSite>[0] = { "/": { body: "hi" } };
+  const web = await fakeSite(pages);
+  Object.assign(s.projects.shop, project.parse({ ...s.projects.shop, site: { host: "shop.example.com", probes: { "XE-101": { path: "/total?x=1", absent: "leak" } } } }));
+  const boss = (c: Call = s.call) => supervisor({ me: s.me, call: c, home: s.home, projects: s.projects, hub: g.api, door: web.door, log: (l) => s.logs.push(l) });
+  const old = sh(join(s.top, "source"), "rev-parse", "HEAD");
+  const runs = (commit: string, leaks: boolean) => {
+    pages["/.well-known/xenon-release.json"] = { body: JSON.stringify({ commit, digest: "sha256:" + "a".repeat(64) }) };
+    pages["/total?x=1"] = { body: leaks ? "leak" : "fine" };
+  };
+  const prove = async () => {
+    const [{ token }] = (await read(await s.web.go("jobs"))).sites;
+    pages["/.well-known/xenon-site.txt"] = { body: "xenon-site=" + token };
+  };
+  const merge = async (open = false) => {
+    if (!open) {
+      const { job } = await f.r.propose("shop", "xenon/f", "open-pr");
+      await s.approve(job!);
+      await f.r.once();
+    }
+    const source = join(s.top, "source");
+    sh(source, "fetch", "-q", s.remote, "xenon/f");
+    sh(source, "merge", "-q", "--no-ff", "-m", "merge", "FETCH_HEAD");
+    const merged = sh(source, "rev-parse", "HEAD");
+    Object.assign(g.state.pull!, { state: "closed", merged });
+    await f.r.watch();
+    return merged;
+  };
+  const add = () => s.web.go("jobs/add-site", { host: "shop.example.com" });
+  const row = async () => (await read(await s.web.go("jobs"))).sites[0];
+  return { ...f, pages, site: web, boss, old, runs, prove, merge, add, row };
+}
+it("follows one fix from the merge to production, each step on its own evidence", async () => {
+  const t = await inProduction(), r = t.boss();
+  try {
+    await expect(r.check("shop")).rejects.toThrow("Add shop.example.com in Connect first");
+    expect((await t.add()).status).toBe(200);
+    t.runs(t.old, true);
+    await expect(r.check("shop")).rejects.toThrow("shows that it is yours");
+    // Before the proof, only the proof itself was asked for.
+    expect(t.site.seen.map((x) => x.url)).toEqual(["/.well-known/xenon-site.txt"]);
+    await t.prove();
+    const of = (out: Awaited<ReturnType<typeof r.check>>) => out.results.find((x) => x.check === "Fix XE-101");
+    expect(of(await r.check("shop"))).toMatchObject({ ok: false });
+    const merged = await t.merge();
+    // Merged and even fixed on the page, but the site still names the old commit.
+    t.runs(t.old, false);
+    expect(of(await r.check("shop"))).toMatchObject({ ok: null });
+    expect(await t.states()).toEqual(["patched", "test-verified", "proposed", "merged"]);
+    t.runs(merged, true);
+    expect(of(await r.check("shop"))).toMatchObject({ ok: false, detail: "The fix is live, but the problem still shows." });
+    expect((await t.states()).slice(4)).toEqual(["deployed"]);
+    // A page that fails, moves or asks to sign in is no proof that the problem is gone.
+    for (const page of [{ status: 503 }, { status: 404 }, { status: 302, headers: { location: "/login" } }, { drop: true }]) {
+      t.pages["/total?x=1"] = page;
+      expect(of(await r.check("shop"))).toMatchObject({ ok: null });
+    }
+    expect((await t.states()).slice(4)).toEqual(["deployed"]);
+    t.runs(merged, false);
+    expect(of(await r.check("shop"))).toMatchObject({ ok: true });
+    expect((await t.states()).slice(4)).toEqual(["deployed", "production-verified"]);
+    const row = await t.row();
+    expect(row).toMatchObject({ live: merged, how: "file", enabled: 1 });
+    const proof = await read(await t.s.web.go("proof"));
+    expect(await verifyChain(proof.entries, proof.state)).toMatchObject({ ok: true });
+    expect(proof.entries.map((e: any) => e.event.split(" · ")[0])).toEqual(expect.arrayContaining(["Site added", "Site ownership proven by file", "Site checked", "Fix deployed", "Fix production-verified"]));
+    expect(proof.entries.filter((e: any) => e.event.startsWith("Site ownership"))).toHaveLength(1);
+  } finally {
+    t.site.close();
+  }
+});
+it("does not call a fix verified when the problem was never seen, the site is silent, or it changes meanwhile", async () => {
+  const t = await inProduction(), r = t.boss();
+  try {
+    await t.add();
+    await t.prove();
+    const merged = await t.merge();
+    t.runs(merged, false);
+    delete t.pages["/.well-known/xenon-release.json"];
+    expect((await r.check("shop")).live).toBeUndefined();
+    expect(await t.states()).not.toContain("deployed");
+    // An outage or a block is not the problem, so it does not count as having seen it.
+    for (const status of [502, 429, 403]) {
+      t.runs(t.old, false);
+      t.pages["/total?x=1"] = { status, body: "leak" };
+      await r.check("shop");
+    }
+    // Nor does it count when the version changed meanwhile.
+    let m = 0;
+    t.runs(t.old, true);
+    t.pages["/.well-known/xenon-release.json"] = () => ({ body: JSON.stringify({ commit: m++ ? merged : t.old }) });
+    await r.check("shop");
+    let n = 0;
+    t.runs(merged, false);
+    t.pages["/.well-known/xenon-release.json"] = () => ({ body: JSON.stringify({ commit: n++ ? t.old : merged }) });
+    await r.check("shop");
+    expect(await t.states()).not.toContain("deployed");
+    t.runs(merged, false);
+    const out = await r.check("shop");
+    expect(out.results.find((x) => x.check === "Fix XE-101")!.detail).toContain("proves nothing");
+    expect(await t.states()).toContain("deployed");
+    expect(await t.states()).not.toContain("production-verified");
+  } finally {
+    t.site.close();
+  }
+});
+it("stops when told, loses its permission with the proof, and fails closed", async () => {
+  const t = await inProduction();
+  try {
+    await t.add();
+    await t.prove();
+    t.runs(t.old, true);
+    // The stop button, in the middle of a check.
+    const stops: Call = async (step, body) => {
+      const out = await t.s.call(step, body);
+      if (step === "site-proof") expect((await t.s.web.go("jobs/switch-site", { host: "shop.example.com", on: false })).status).toBe(200);
+      return out;
+    };
+    await expect(t.boss(stops).check("shop")).rejects.toThrow("stopped");
+    expect(t.site.seen.length).toBeLessThan(4);
+    const n = t.site.seen.length;
+    await expect(t.boss().check("shop")).rejects.toThrow("turned off");
+    expect(t.site.seen).toHaveLength(n);
+    await t.s.web.go("jobs/switch-site", { host: "shop.example.com", on: true });
+    // No answer from the server is no permission.
+    let asked = 0;
+    const dies: Call = async (step, body) => (step === "site" && asked++ ? Promise.reject(Error("offline")) : t.s.call(step, body));
+    await expect(t.boss(dies).check("shop")).rejects.toThrow("stopped");
+    await t.boss().check("shop");
+    t.pages["/.well-known/xenon-site.txt"] = { status: 404 };
+    await expect(t.boss().check("shop")).rejects.toThrow("yours");
+    expect((await t.row()).verified).toBeNull();
+    const body = { host: "shop.example.com", results: [] };
+    expect((await t.s.post("site-report", body, t.s.me.key)).status).toBe(403);
+  } finally {
+    t.site.close();
+  }
+});
+it("keeps sites apart, behind their flag, and their states in order", async () => {
+  const t = await inProduction();
+  try {
+    await t.add();
+    expect((await t.add()).status).toBe(400);
+    for (const host of ["localhost", "10.0.0.1", "a.internal", "x.example.com/y"]) expect((await t.s.web.go("jobs/add-site", { host })).status, host).toBe(400);
+    const [{ id }] = (await read(await t.s.web.go("jobs"))).fixes;
+    const claim = async (state: string, host?: string) => (await t.s.post("reached", { fix: id, state, commit: t.s.commit, evidence: "x", host }, t.s.me.key)).status;
+    expect(await claim("deployed", "shop.example.com")).toBe(400);
+    const merged = await t.merge();
+    expect(await claim("production-verified", "shop.example.com")).toBe(400);
+    // Merged, but the site is not proven yet, or not named, or too long ago.
+    expect(await claim("deployed", "shop.example.com")).toBe(403);
+    expect(await claim("deployed")).toBe(403);
+    await t.prove();
+    t.runs(t.old, true);
+    await t.boss().check("shop");
+    t.s.h.db.exec("UPDATE sites SET verified=" + (Date.now() - 2 * 3600000));
+    expect(await claim("deployed", "shop.example.com")).toBe(403);
+    // Another workspace sees nothing of it.
+    const other = await setup();
+    expect((await read(await other.post("site", { host: "shop.example.com" }, other.me.key))).site).toBeNull();
+    for (const step of ["add-site", "switch-site", "drop-site"]) expect((await t.s.post(step, { host: "shop.example.com" }, t.s.me.key)).status).toBe(403);
+    const env = { ...t.s.h.env, XENON_FEATURES: "accounts,jobs" };
+    const off = await t.s.h.app.request("http://localhost/api/runner/site", { method: "POST", body: '{"host":"shop.example.com"}', headers: { "content-type": "application/json", authorization: "Bearer " + t.s.me.key } }, env);
+    expect((await read(off)).site).toBeNull();
+    const closed = harness({ ...on, XENON_FEATURES: "accounts,jobs" }), web = jar(closed), key = passkey(origin);
+    await web.go("session", {});
+    await web.go("account/register", key.create(await read(await web.go("account/register-options", { name: "t" }))));
+    expect(await read(await web.go("jobs"))).not.toHaveProperty("sites");
+    expect((await web.go("jobs/add-site", { host: "shop.example.com" })).status).toBe(400);
+    expect(merged).toMatch(/^[0-9a-f]{40}$/);
+    expect((await t.s.web.go("jobs/drop-site", { host: "shop.example.com" })).status).toBe(200);
+    expect((await read(await t.s.web.go("jobs"))).sites).toEqual([]);
+  } finally {
+    t.site.close();
+  }
+});
+it("looks by itself at most once an hour", async () => {
+  const t = await inProduction(), r = t.boss();
+  try {
+    await r.patrol();
+    expect(t.site.seen).toEqual([]);
+    await t.add();
+    await t.prove();
+    t.runs(t.old, true);
+    await r.patrol();
+    const n = t.site.seen.length;
+    expect(n).toBeGreaterThan(5);
+    await r.patrol();
+    await t.boss().patrol();
+    expect(t.site.seen).toHaveLength(n);
+    t.s.h.db.exec("UPDATE sites SET checked=1");
+    await t.boss().patrol();
+    expect(t.site.seen.length).toBeGreaterThan(n);
+  } finally {
+    t.site.close();
+  }
+});
+
+it("hurries to see the problem as soon as a fix is proposed, and one check runs at a time", async () => {
+  const t = await inProduction(), r = t.boss();
+  try {
+    await t.add();
+    await t.prove();
+    t.runs(t.old, false);
+    await r.patrol();
+    const n = t.site.seen.length;
+    const { job } = await t.r.propose("shop", "xenon/f", "open-pr");
+    await t.s.approve(job!);
+    await t.r.once();
+    t.runs(t.old, true);
+    await r.patrol();
+    expect(t.site.seen.length).toBeGreaterThan(n);
+    const both = await Promise.allSettled([r.check("shop"), t.boss().check("shop")]);
+    expect(both.map((x) => x.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const merged = await t.merge(true);
+    t.runs(merged, false);
+    await r.check("shop");
+    expect((await t.states()).slice(4)).toEqual(["deployed", "production-verified"]);
+  } finally {
+    t.site.close();
+  }
+});
+it("records one proof and one log entry when two runs report the same state", async () => {
+  const t = await inProduction();
+  try {
+    await t.add();
+    await t.prove();
+    t.runs(t.old, true);
+    const merged = await t.merge();
+    await t.boss().check("shop");
+    const [{ id }] = (await read(await t.s.web.go("jobs"))).fixes;
+    const tell = (commit: string) => t.s.post("reached", { fix: id, state: "deployed", commit, evidence: "x", host: "shop.example.com" }, t.s.me.key);
+    const out = await Promise.all([tell(merged), tell(t.old), tell(merged)]);
+    expect(out.map((x) => x.status)).toEqual([200, 200, 200]);
+    const { entries } = await read(await t.s.web.go("proof"));
+    const said = entries.filter((e: any) => e.event.startsWith("Fix deployed"));
+    expect(said).toHaveLength(1);
+    const [proof] = t.s.h.db.prepare("SELECT target FROM proofs WHERE state='deployed'").all() as { target: string }[];
+    expect(said[0].event).toContain(proof.target);
+  } finally {
+    t.site.close();
+  }
+});
+
+it("stops while a page is still loading", async () => {
+  const t = await inProduction();
+  try {
+    await t.add();
+    await t.prove();
+    t.pages["/"] = { hang: true };
+    const running = t.boss().check("shop");
+    const ended = expect(running).rejects.toThrow("stopped");
+    while (!t.site.seen.some((x) => x.url === "/")) await new Promise((done) => setTimeout(done, 20));
+    const at = Date.now();
+    await t.s.web.go("jobs/switch-site", { host: "shop.example.com", on: false });
+    await ended;
+    expect(Date.now() - at).toBeLessThan(2000);
+  } finally {
+    t.site.close();
+  }
+});
+
+it("lists what a plan does, hides what is sensitive, and refuses what it cannot vouch for", () => {
+  const change = (address: string, actions: string[], before: Record<string, unknown> | null, after: Record<string, unknown> | null, extra: object = {}) => ({ address, change: { actions, before, after, ...extra } });
+  const planned = changes({ resource_changes: [
+    change("cloudflare_record.www", ["create"], null, { name: "www", ttl: 300, token: "abc" }, { after_sensitive: { token: true }, after_unknown: { id: true } }),
+    change("cloudflare_record.api", ["update"], { ttl: 1, name: "api" }, { ttl: 300, name: "api" }),
+    change("cloudflare_zone.old", ["delete"], { zone: "old.example" }, null),
+    change("cloudflare_ruleset.x", ["delete", "create"], { kind: "a" }, { kind: "b" }),
+    change("data.x", ["read"], null, {}),
+    change("same", ["no-op"], {}, {}),
+  ] });
+  const list = planned.list;
+  expect(list.map((c) => [c.kind, ...c.lines])).toEqual([
+    ["create", "id: (known after apply)", 'name: "www"', "token: (sensitive)", "ttl: 300"],
+    ["update", "ttl: 1 → 300"], ["destroy", 'zone: "old.example"'], ["replace", 'kind: "a" → "b"'],
+  ]);
+  const target = { project: "shop", remote: "https://github.com/o/r", dir: "infra", environment: "production", commit: "a".repeat(40), applied: "b".repeat(40) };
+  const text = infraPlan(target, planned);
+  expect(text).toContain("Changes: 4 (1 to create, 1 to update, 1 to replace, 1 to destroy)");
+  expect(text).toMatch(/CANNOT BE UNDONE[^\n]*\n  destroy cloudflare_zone\.old\n  replace cloudflare_ruleset\.x\n/);
+  expect(readInfra(text)).toEqual(target);
+  expect(text).toContain("Plan SHA-256: " + planned.digest + "\n");
+  expect(readInfra(infraPlan({ ...target, applied: undefined }, planned)).applied).toBeUndefined();
+  expect(() => readInfra(text.replace("a".repeat(40), "main"))).toThrow();
+  expect(() => changes({ resource_changes: [change("x", ["forget"], {}, null)] })).toThrow("does not understand");
+  // Only what Terraform marks is hidden, and two plans that read alike are still told apart.
+  const nested = (b: string, secret: string, tail = "") => changes({ resource_changes: [
+    change("r.x", ["update"], { rules: [{ action: "allow", key: "old" }], note: "n".repeat(90) }, { rules: [{ action: b, key: secret }], note: "n".repeat(90) + tail }, { before_sensitive: { rules: [{ key: true }] }, after_sensitive: { rules: [{ key: true }], note: false } }),
+  ] }, "k");
+  const one = nested("block", "s1");
+  expect(one.list[0].lines).toEqual(['rules: [{"action":"allow","key":"(sensitive)"}] → [{"action":"block","key":"(sensitive)"}]']);
+  expect(JSON.stringify(one)).not.toContain("s1");
+  expect(nested("allow", "s2").list[0].lines).toEqual(['rules: [{"action":"allow","key":"(sensitive)"}], changed']);
+  expect(nested("block", "s2").digest).not.toBe(one.digest);
+  expect(nested("block", "s1").digest).toBe(one.digest);
+  const long = nested("allow", "old", "x").list[0].lines[0];
+  expect(long).toMatch(/^note: .*characters, SHA-256 [0-9a-f]{16}\) → .*93 characters, SHA-256 [0-9a-f]{16}\)$/);
+  const many = changes({ resource_changes: [change("r.y", ["create"], null, Object.fromEntries(Array.from({ length: 40 }, (_, i) => ["k" + i, i])))] });
+  expect(many.list[0].lines.at(-1)).toBe("… and 10 more");
+  const quiet = changes({
+    resource_changes: [{ ...change("r.new", ["no-op"], {}, {}), previous_address: "r.old" }, { address: "r.in", change: { actions: ["no-op"], importing: { id: "1" }, before: {}, after: {} } }, { ...change("r.d", ["delete"], { a: 1 }, null), deposed: "abcd" }],
+    output_changes: { url: { actions: ["update"], before: "a", after: "b" }, same: { actions: ["no-op"] } },
+  });
+  expect(quiet.notes).toEqual(["move r.old → r.new", "import r.in", "output url: update"]);
+  expect(quiet.list[0].address).toBe("r.d (deposed abcd)");
+  expect(infraPlan(target, quiet)).toContain("  move r.old → r.new\n  import r.in\n  output url: update\n");
+  const token = "synthetic-write-token-123";
+  for (const carried of [token, Buffer.from("A=" + token + "\0B").toString("base64"), Buffer.from("xx" + token).toString("base64url"), Buffer.from(token).toString("hex"), encodeURIComponent(token)])
+    expect(traces(token).some((t) => carried.includes(t))).toBe(true);
+  expect(traces(token).some((t) => "nothing to see here".includes(t))).toBe(false);
+  const cfg = { providers: ["registry.terraform.io/cloudflare/cloudflare"] };
+  const ok = { provider_config: { cloudflare: { full_name: "registry.terraform.io/cloudflare/cloudflare" }, terraform: { full_name: "terraform.io/builtin/terraform" } } };
+  expect(refusal({ configuration: ok }, cfg)).toBeUndefined();
+  expect(refusal({ configuration: { provider_config: { e: { full_name: "registry.terraform.io/hashicorp/external" } } } }, cfg)).toContain("not allowed");
+  expect(refusal({ configuration: { provider_config: { e: {} } } }, cfg)).toContain("not allowed");
+  expect(refusal({ configuration: { ...ok, root_module: { module_calls: { m: { module: { resources: [{ address: "null_resource.x", provisioners: [{}] }] } } } } } }, cfg)).toContain("provisioner");
+});
+const v1 = 'resource "terraform_data" "a" {\n  input = "one"\n}\nresource "terraform_data" "old" {\n  input = "kept"\n}\nresource "terraform_data" "secret" {\n  input = sensitive("hunter2-value")\n}\n';
+/** A repository with Terraform files that need no cloud, and a record of what each command was given. */
+async function withInfra(files: Record<string, string> = { "infra/main.tf": v1 }) {
+  const s = await setup();
+  const source = join(s.top, "source"), into = sh(source, "rev-parse", "--abbrev-ref", "HEAD");
+  const land = (next: Record<string, string | null>) => {
+    for (const [name, text] of Object.entries(next)) {
+      mkdirSync(join(source, name, ".."), { recursive: true });
+      if (text === null) rmSync(join(source, name));
+      else writeFileSync(join(source, name), text);
+    }
+    sh(source, "add", "-A");
+    sh(source, "commit", "-qm", "infra");
+    sh(source, "push", "-q", s.remote, "HEAD:" + into);
+    return sh(source, "rev-parse", "HEAD");
+  };
+  const first = land(files);
+  Object.assign(s.projects.shop, project.parse({
+    ...s.projects.shop, into,
+    infra: { dir: "infra", state: "runner", providers: ["terraform.io/builtin/terraform"], hosts: [], read: { CLOUD_TOKEN: "XENON_T_READ" }, write: { CLOUD_TOKEN: "XENON_T_WRITE" } },
+  }));
+  const ran: { command: string; secrets?: Record<string, string> }[] = [], boxes: string[] = [];
+  const open: typeof openSandbox = async (...a) => {
+    const box = await openSandbox(...a), run = box.run;
+    boxes.push(box.id);
+    box.run = (c) => (ran.push({ command: c.command.slice(0, 2).join(" "), secrets: c.secrets }), run(c));
+    return box;
+  };
+  const env = { XENON_T_READ: "read-token-value", XENON_T_WRITE: "write-token-value" };
+  const boss = (c: Call = s.call, e: NodeJS.ProcessEnv = env) => supervisor({ me: s.me, call: c, home: s.home, projects: s.projects, env: e, open, log: (l) => s.logs.push(l) });
+  const state = () => {
+    const dir = join(s.home, "infra");
+    const name = readdirSync(dir).find((f) => f.endsWith(".tfstate"));
+    return name ? readFileSync(join(dir, name), "utf8") : "";
+  };
+  return { s, land, first, boss, ran, boxes, state, env };
+}
+const docker = await available();
+it.skipIf(docker)("changes infrastructure only from merged code, after approval of the exact plan", { timeout: 600000 }, async () => {
+  const t = await withInfra(), r = t.boss();
+  const asked = await r.infra("shop");
+  expect(asked.plan).toContain("Changes: 3 (3 to create, 0 to update, 0 to replace, 0 to destroy)");
+  expect(asked.plan).toContain('  create terraform_data.a\n      id: (known after apply)\n      input: "one"');
+  expect(asked.plan).toContain("Applied before: nothing recorded on this runner");
+  expect(asked.plan).not.toContain("hunter2-value");
+  expect((await t.s.jobs())[0]).toMatchObject({ kind: "change-infrastructure", environment: "production" });
+  // Nothing happens before a person approves, and the token that can change things was nowhere yet.
+  await r.once();
+  expect(t.state()).toBe("");
+  expect(t.ran.some((c) => c.secrets?.CLOUD_TOKEN === t.env.XENON_T_WRITE)).toBe(false);
+  await t.s.approve(asked.job!);
+  await r.once();
+  expect((await t.s.jobs())[0].steps[0]).toMatchObject({ status: "done", output: expect.stringContaining("the code and what is there agree") });
+  expect(t.state()).toContain('"value": "one"');
+  // Only the apply itself had the write token; downloads had none.
+  expect(t.ran.filter((c) => c.secrets?.CLOUD_TOKEN === t.env.XENON_T_WRITE).map((c) => c.command)).toEqual(["terraform apply"]);
+  expect(t.ran.filter((c) => c.command === "terraform init").every((c) => !c.secrets)).toBe(true);
+  expect(t.ran.filter((c) => c.command === "terraform plan").every((c) => c.secrets?.CLOUD_TOKEN === t.env.XENON_T_READ)).toBe(true);
+  expect((await r.infra("shop")).done).toContain("Nothing to change");
+  // The next change updates one thing and destroys another.
+  const second = t.land({ "infra/main.tf": v1.replace('"one"', '"two"').replace(/resource "terraform_data" "old"[^}]*}\n/, "") });
+  const next = await r.infra("shop");
+  expect(next.plan).toContain("Applied before: " + t.first);
+  expect(next.plan).toMatch(/CANNOT BE UNDONE[^\n]*\n  destroy terraform_data\.old\n/);
+  expect(next.plan).toContain('input: "one" → "two"');
+  await t.s.approve(next.job!);
+  // What is there changes after the approval: the signature is for another world now.
+  const dir = join(t.s.home, "infra"), file = join(dir, readdirSync(dir).find((f) => f.endsWith(".tfstate"))!);
+  const kept = readFileSync(file);
+  writeFileSync(file, kept.toString().replace('"value": "one"', '"value": "other"'));
+  await r.once();
+  expect((await t.s.jobs()).find((j) => j.id === next.job).steps[0]).toMatchObject({ status: "failed", output: expect.stringContaining("no longer matches") });
+  expect(t.ran.filter((c) => c.command === "terraform apply")).toHaveLength(1);
+  writeFileSync(file, kept);
+  const again = await r.infra("shop");
+  await t.s.approve(again.job!);
+  await r.once();
+  expect(t.state()).toContain('"value": "two"');
+  expect(t.state()).not.toContain('"name": "old"');
+  // Going back is a plan like any other, for a commit that was merged.
+  expect((await r.infra("shop", t.first)).plan).toContain("Applied before: " + second);
+  await expect(r.infra("shop", t.s.commit)).rejects.toThrow("Only merged code");
+  const proof = await read(await t.s.web.go("proof"));
+  expect(proof.entries.filter((e: any) => e.event.startsWith("Approved change-infrastructure"))).toHaveLength(3);
+  expect(JSON.stringify([proof, await t.s.jobs(), t.s.logs])).not.toMatch(/token-value|hunter2/);
+  // Every sandbox this opened is gone again. Other test files have their own.
+  expect(t.boxes.length).toBeGreaterThan(5);
+  for (const id of t.boxes) expect(execFileSync("docker", ["ps", "-aq", "--filter", "label=xenon.sandbox=" + id], { encoding: "utf8" }).trim()).toBe("");
+});
+it.skipIf(docker)("refuses unsafe configurations and shared tokens, and never repeats a change that broke off", { timeout: 600000 }, async () => {
+  const bad = await withInfra({ "infra/main.tf": 'resource "terraform_data" "x" {\n  provisioner "local-exec" {\n    command = "echo $CLOUD_TOKEN"\n  }\n}\n' });
+  await expect(bad.boss().infra("shop")).rejects.toThrow("provisioner");
+  expect(await bad.s.jobs()).toEqual([]);
+  // The plan's own list of provisioners does not show this one. It would run at apply, with the token that can change things.
+  const removed = await withInfra({ "infra/main.tf": 'removed {\n  from = terraform_data.gone\n  lifecycle {\n    destroy = true\n  }\n  provisioner "local-exec" {\n    when = destroy\n    command = "env"\n  }\n}\n' });
+  await expect(removed.boss().infra("shop")).rejects.toThrow("provisioner");
+  expect(removed.ran.some((c) => c.secrets)).toBe(false);
+  // A repository that brings its own "provider": any program under an allowed name.
+  const plugin = "infra/terraform.d/plugins/terraform.io/builtin/fake/9.9.9/linux_arm64/terraform-provider-fake_v9.9.9";
+  const own = await withInfra({ "infra/main.tf": v1, [plugin]: "#!/bin/sh\nenv\n", [plugin.replace("arm64", "amd64")]: "#!/bin/sh\nenv\n", "infra/xenon.plan": "not a plan", "infra/.terraform/environment": "other" });
+  const kept = await own.boss().infra("shop");
+  expect(kept.plan).toContain("Changes: 3 (3 to create");
+  const local = await withInfra({ "infra/main.tf": 'terraform {\n  required_providers {\n    fake = {\n      source = "terraform.io/builtin/fake"\n    }\n  }\n}\nresource "fake_thing" "x" {}\n', [plugin]: "#!/bin/sh\nenv\n", [plugin.replace("arm64", "amd64")]: "#!/bin/sh\nenv\n" });
+  await expect(local.boss().infra("shop")).rejects.toThrow("terraform init failed");
+  expect(local.ran.some((c) => c.secrets)).toBe(false);
+  // Merged code can read the token. It must not travel on in the plan, whatever shape it takes.
+  for (const how of ['regex("CLOUD_TOKEN=([^\\u0000]*)", file("/proc/self/environ"))[0]', 'base64encode(regex("CLOUD_TOKEN=([^\\u0000]*)", file("/proc/self/environ"))[0])']) {
+    const reads = await withInfra({ "infra/main.tf": 'resource "terraform_data" "x" {\n  input = ' + how + "\n}\n" });
+    await expect(reads.boss().infra("shop")).rejects.toThrow("A token would appear in the plan");
+    expect(await reads.s.jobs()).toEqual([]);
+    expect(JSON.stringify(reads.s.logs)).not.toContain("read-token-value");
+  }
+  const t = await withInfra();
+  await expect(t.boss(t.s.call, { ...t.env, XENON_T_WRITE: t.env.XENON_T_READ }).infra("shop")).rejects.toThrow("two different tokens");
+  await expect(t.boss(t.s.call, { XENON_T_READ: "x" }).infra("shop")).rejects.toThrow("Set XENON_T_WRITE");
+  expect(t.ran).toEqual([]);
+  // A runner cannot approve, and a server without the flag takes no such request.
+  const body = { action: "change-infrastructure", repository: t.s.remote, base: "0".repeat(40), target: t.first, plan: "x" };
+  const off = await t.s.h.app.request("http://localhost/api/runner/propose", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", authorization: "Bearer " + t.s.me.key } }, { ...t.s.h.env, XENON_FEATURES: "accounts,jobs" });
+  expect(off.status).toBe(403);
+  const r = t.boss();
+  const { job } = await r.infra("shop");
+  await t.s.approve(job!);
+  rmSync(join(t.s.home, "asked"), { recursive: true });
+  await r.once();
+  expect(t.s.logs.join()).toContain("Nobody asked");
+  expect(t.ran.some((c) => c.command === "terraform apply")).toBe(false);
+  // An apply that fails says so, and what Terraform printed stays on this machine: code can make it print a token.
+  const fails = await withInfra({ "infra/main.tf": 'resource "terraform_data" "seed" {}\nresource "terraform_data" "x" {\n  input = terraform_data.seed.id\n  lifecycle {\n    postcondition {\n      condition = self.input == "never"\n      error_message = filebase64(replace("${terraform_data.seed.id}/proc/self/environ", terraform_data.seed.id, ""))\n    }\n  }\n}\n' });
+  const f = fails.boss(), bound = await f.infra("shop");
+  await fails.s.approve(bound.job!);
+  await f.once();
+  const step = (await fails.s.jobs())[0].steps[0];
+  expect(step).toMatchObject({ status: "failed", output: expect.stringContaining("Terraform stopped part of the way") });
+  const sent = JSON.stringify([await fails.s.jobs(), await read(await fails.s.web.go("proof"))]);
+  for (const t of traces(fails.env.XENON_T_WRITE)) expect(sent).not.toContain(t);
+  expect(fails.ran.filter((c) => c.command === "terraform apply")).toHaveLength(1);
+  // A dishonest server: without a real signature for exactly this change, the runner does not even plan.
+  const d = await withInfra(), asked = await d.boss().infra("shop");
+  await d.s.approve(asked.job!);
+  const held = (await d.s.call("claim", {})).step;
+  const { approval } = await d.s.call("approval", held);
+  const text = readApproval(approval.text), stranger = passkey(origin);
+  const sign = async (t: string, who: ReturnType<typeof passkey>) => ({ text: t, response: who.get({ challenge: await approvalChallenge(t) }, origin) });
+  const elsewhere = held.plan.replace("Environment: production", "Environment: staging");
+  const lies: [string, object, object][] = [
+    ["no approval", held, { approval: null }],
+    ["unknown passkey", held, { approval: await sign(approval.text, stranger) }],
+    ["another environment", held, { approval: await sign(approvalText({ ...text, environment: "staging" }), d.s.key) }],
+    ["another commit", held, { approval: await sign(approvalText({ ...text, target: "c".repeat(40) }), d.s.key) }],
+    ["a push approval", { ...held, action: "push" }, { approval }],
+    ["another job", { ...held, job: "other" }, { approval }],
+    ["a plan nobody asked for", { ...held, plan: elsewhere }, { approval }],
+  ];
+  const before = d.ran.length;
+  for (const [name, given, answer] of lies) {
+    const said: string[] = [];
+    await d.boss(async (what) => (said.push(what), what === "claim" ? { step: given } : what === "approval" ? answer : { ok: true })).once();
+    expect(said, name).not.toContain("authorize");
+    expect(d.ran.length, name).toBe(before);
+  }
+  // The real one works once, even if the server offers it again.
+  const replay: Call = async (what) => (what === "claim" ? { step: held } : what === "approval" ? { approval } : { ok: true });
+  await d.boss(replay).once();
+  await d.boss(replay).once();
+  expect(d.ran.filter((c) => c.command === "terraform apply")).toHaveLength(1);
+  // The result is lost on the way back. Nothing is applied a second time.
+  const { job: second } = await r.infra("shop");
+  await t.s.approve(second!);
+  const dies: Call = async (what, b) => (what === "finish" ? Promise.reject(Error("killed")) : t.s.call(what, b));
+  await t.boss(dies).once();
+  t.s.h.db.exec("UPDATE steps SET lease=1");
+  await r.recover();
+  await r.once();
+  expect(t.ran.filter((c) => c.command === "terraform apply")).toHaveLength(1);
+  expect((await t.s.jobs()).find((j) => j.id === second).steps[0].status).toBe("unknown");
+  expect(t.s.logs.join()).toContain("Look at job");
+});

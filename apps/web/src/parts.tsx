@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, Copy } from "@phosphor-icons/react";
 import type { Finding } from "../../../packages/reports/index.ts";
 import { cleanCopy, levels, place } from "./lib.ts";
+import { pulseControl, useFlipList } from "./motion.ts";
 
 /**
  * Restored fd1324c geometric Xenon refraction prism wordmark.
@@ -39,17 +40,21 @@ export const Level = ({ level }: { level: string }) => (
 
 export function Code({ title, children }: { title: string; children: string }) {
   const [copied, setCopied] = useState(false);
+  const btnRef = useRef<HTMLButtonElement>(null);
   return (
     <figure className="code">
       <figcaption>
         <span>{title}</span>
         <button
+          ref={btnRef}
           type="button"
           className="text-button"
+          data-copied={copied ? "true" : undefined}
           onClick={() =>
             navigator.clipboard?.writeText(children).then(
               () => {
                 setCopied(true);
+                pulseControl(btnRef.current);
                 setTimeout(() => setCopied(false), 1600);
               },
               () => {},
@@ -85,6 +90,8 @@ export function Findings({
   onHoverId?: (id: string) => void;
 }) {
   const listRef = useRef<HTMLUListElement>(null);
+  const rowKey = rows.map((r) => r.key).join(",");
+  useFlipList(listRef, rowKey);
 
   useEffect(() => {
     if (focusedIndex < 0 || !listRef.current) return;
@@ -114,7 +121,7 @@ export function Findings({
       </div>
       <ul ref={listRef} className="rows">
         {rows.map((f, idx) => (
-          <li key={f.key}>
+          <li key={f.key} data-flip-id={f.key}>
             <button
               type="button"
               className={

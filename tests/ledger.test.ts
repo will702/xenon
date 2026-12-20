@@ -1,7 +1,7 @@
 import { it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { harness } from "./harness.ts";
+import { harness, model } from "./harness.ts";
 import { align, compare, parse } from "../packages/reports/index.ts";
 import { aliases } from "../packages/agent/tools.ts";
 import { ask } from "../packages/agent/ask.ts";
@@ -17,7 +17,8 @@ function gemini(turns: Call[][]) {
     const parts = turns[bodies.length] ?? [{ name: "inventory" }];
     bodies.push(String(opts.body));
     return Response.json({
-      candidates: [
+      usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+        candidates: [
         { content: { role: "model", parts: parts.map((c) => ({ functionCall: c })) } },
       ],
     });
@@ -87,7 +88,7 @@ it("hides paths in report text, goals, questions and replayed answers, and resto
       [{ name: "propose", args: { items: [{ id, owner: "Backend", action: "Patch " + alias, check: "Test", why: "Risk" }] } }],
       [{ name: "finish", args: { summary: alias + " is risky" } }],
     ]);
-    const run = await analyze(findings, "Focus on " + path, { GEMINI_API_KEY: "fake" });
+    const run = await analyze(findings, "Focus on " + path, model);
     clean(bodies);
     expect(run.drafts[0].action).toBe("Patch " + path);
     expect(run.summary).toContain(path);
@@ -96,11 +97,11 @@ it("hides paths in report text, goals, questions and replayed answers, and resto
       [{ name: "answer", args: { text: "See " + alias, cites: [id] } }],
     ];
     bodies = gemini(turns);
-    const first = await ask("Why " + base + "?", [], findings, { GEMINI_API_KEY: "fake" });
+    const first = await ask("Why " + base + "?", [], findings, model);
     expect(first.answer).toBe("See " + path);
     clean(bodies);
     bodies = gemini(turns);
-    await ask("And now?", [first], findings, { GEMINI_API_KEY: "fake" });
+    await ask("And now?", [first], findings, model);
     clean(bodies);
   } finally {
     vi.unstubAllGlobals();
@@ -121,7 +122,7 @@ it("keeps baseline IDs in a follow-up and still demands evidence for citations",
       [answer(["XE-107"])],
       [{ name: "compare_reports" }, answer(["XE-107"])],
     ]);
-    const reply = await ask("?", [], findings, { GEMINI_API_KEY: "fake" }, { after: next });
+    const reply = await ask("?", [], findings, model, { after: next });
     expect(bodies.at(-1)).toContain("call evidence for XE-103");
     expect(bodies.at(-1)).toContain("call compare_reports for XE-107");
     expect(reply.cites).toEqual(["XE-107"]);

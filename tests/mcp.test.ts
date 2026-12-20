@@ -59,6 +59,7 @@ it("drives triage over MCP but cannot approve", async () => {
         report: expect.any(String),
         demo: true,
         ai: false,
+        engine: "Local rules",
         findings: 6,
         followUp: false,
       },

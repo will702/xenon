@@ -1,0 +1,59 @@
+# Threat model
+
+## Assets
+
+Provider keys, repository and cloud credentials, source code, findings, approvals, and the integrity of the ledger.
+
+## Trust boundaries
+
+1. Browser, CLI and MCP client to the control plane.
+2. Control plane to the model provider. Everything the model returns is untrusted.
+3. Control plane to the runner. The runner does not trust the server for approvals.
+4. Runner supervisor to the sandbox. Everything inside the sandbox is untrusted.
+5. Reports, code, web pages and command output, wherever they appear. They are data.
+
+## Attackers and mitigations
+
+| Attacker | Goal | Mitigation | Stage |
+|---|---|---|---|
+| Malicious report text | Steer the agent | Output is a proposal; default-deny policy; evidence gate; no agent tool can decide | 1 |
+| Another workspace | Read data or reuse a key | Every query scoped to the workspace; encrypted key bound to workspace, provider and host | 1, 2 |
+| Hostile model endpoint | SSRF, key theft, memory exhaustion | Public HTTPS on port 443 only, no IP literals, DNS check, no redirects, reply size cap | 1 |
+| Stolen client key | Decide or approve | Client keys are denied every decision and every connection change | 1 |
+| Runaway or costly run | Spend money | Caps on time, requests, turns, tool calls, tokens and cost; one run per workspace | 1 |
+| Replayed or stale approval | Run a changed plan | Signature over the exact plan hash, expiry, single-use nonce, live-state recheck | 2 |
+| Dishonest server operator | Rewrite the ledger, forge approvals | External checkpoints; runner verifies passkey signatures against a pinned key | 2, 3 |
+| Build script or dependency | Steal credentials, escape | Disposable container, no credentials, network off; commits use only edits recorded outside it | 3 |
+| Injected model | Slip something harmful into an approved push | The signed plan lists every file and warns about those that run by themselves; the terminal shows the diff | 3 |
+| Model that claims success | Get a bad fix merged | Xenon runs the tests and scanner itself; new tests must fail on the old code; weakened checks are refused; a person merges | 4 |
+| Someone checking a site that is not theirs | Use Xenon to probe others | Proof of ownership at every check, only hosts listed on the runner, GET only, one request a second, no redirects to other hosts | 5 |
+| Hostile or wrong site | Reach the runner's network, fake a verified fix | Public addresses only, pinned; limits on size, time and count; results hold no content; the problem must have been seen before the fix | 5 |
+| Unmerged or hostile Terraform code | Use a cloud token, run commands | Only commits in the target branch; providers from an allowed list, downloaded with no token; repository-supplied plugins, plans and settings removed; provisioners refused | 6 |
+| Infrastructure that changed after approval | Apply a plan nobody saw | The runner plans again after approval and applies only if the text, with its hash over every value, is identical | 6 |
+| Dishonest server | Learn a cloud token, trigger changes | Tokens never leave the runner; Terraform output is not sent; the approval is verified before the runner plans or applies | 6 |
+| Hostile repository | Run code on the host through Git | Own bare copy; hooks, filters and repository settings are never used | 3 |
+| Stolen runner key | Push or approve | A push still needs a passkey signature; the key can be revoked at once | 3 |
+
+## Known limits
+
+- **Secret detection is by pattern.** An unusual secret can still reach the model.
+- **DNS rebinding on Workers.** The name is checked just before the request, but the request resolves it again. A hostile DNS server could answer differently. Custom URLs therefore have their own flag, off by default.
+- **Cost caps can be passed by one reply.** Usage is known only after a reply arrives.
+- **The server sees the key while it is in use.** A session key is encrypted in the cookie, but the server decrypts it for each run.
+- **Containers share the host kernel.** They are weaker isolation than a virtual machine.
+- **An install can send data to an allowed registry.** It only sees the package files, but a model could write something into those.
+- **Hiding secrets in code stops accidents, not intent.** A model with shared code can run commands that encode a secret first.
+- **A site reports its own commit.** Xenon cannot tell whether that is honest, so a production-verified fix rests on the site's word about the version and on one probe. The server also takes the runner's word that ownership was proven; the owner of the workspace runs both.
+- **Test-verified is not proof of security.** The same model writes the fix and its test, and code can be rewritten so that a scanner no longer recognises it. A fix can pass every check and still be incomplete. A person reviews and merges.
+- **Merged Terraform code can read the tokens it runs with.** An expression can read the process environment. The plan is refused if a token shows up in it, plain or in a common encoding, and output never leaves the runner, but code that is determined can send a token to any host on the project's list. Review infrastructure pull requests accordingly.
+- **A plan is what Terraform and the provider report.** A provider can do more than its plan says. Only providers on the project's list run, and their signatures are checked by Terraform at download.
+- **Tokens are visible to whoever controls Docker on the runner's machine** while a command runs.
+- **Read and write tokens are only checked to be different values.** Whether the read token really cannot change anything is up to the person who made it.
+- **Deleting data, rotating secrets, IAM and DNS through Terraform use the infrastructure gate:** a passkey signature over the exact plan, with deletions marked. The separate typed-name gate exists in policy but no flow uses it yet.
+- **Infrastructure changes are untested against a real cloud account.** The tests use Terraform's built-in resource and local state.
+- **The server sees the file names of a proposed push,** and a runner trusts its pinned passkeys until it is paired again.
+- **`xenon scan` still runs scanners on the host.** The sandboxed way is the runner's `scan` tool.
+- **Entries after the last checkpoint can be rebuilt by the operator.** So can guest ledgers, which are never published, and any ledger on a server without checkpoints.
+- **Checkpoints show when an account ledger changed.** They hold only hashes, but the timing and number of entries are public.
+- **A lost passkey cannot be recovered.** No email or name is stored, so there is nothing to recover an account with.
+- **A dishonest server can withhold or misreport job state.** It cannot forge an approval, because the runner checks signatures itself. It could have lied about the passkeys at pairing.

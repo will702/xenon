@@ -78,7 +78,7 @@ it("converts Semgrep, Trivy and npm audit output into Xenon SARIF", async () => 
     }),
   );
   expect(semgrep).toEqual({
-    tool: { driver: { name: "semgrep" } },
+    tool: { driver: { name: "semgrep", rules: [{ id: "python.sqlalchemy.rule" }] } },
     results: [
       {
         ruleId: "python.sqlalchemy.rule",

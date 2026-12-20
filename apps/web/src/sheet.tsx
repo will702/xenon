@@ -166,8 +166,9 @@ export function Sheet({
               <section className="xe-drawer-section">
                 <h3>Redacted privacy boundary proof</h3>
                 <p className="hint">
-                  Real file paths stay inside your server. Gemini only receives
-                  the aliased metadata record below.
+                  Real file paths stay inside your server.{" "}
+                  {state.engine.name ?? "The connected model"} only receives the
+                  aliased metadata record below.
                 </p>
                 <div className="xe-boundary-split">
                   <div className="xe-boundary-pane">
@@ -215,15 +216,20 @@ export function Sheet({
                 ) : (
                   <Cpu aria-hidden="true" />
                 )}
-                <span>{state.ai ? "Gemini ready" : "Local rules"}</span>
+                <span>
+                  {state.ai
+                    ? (state.engine.name ?? "Model ready")
+                    : "Local rules"}
+                </span>
               </span>
               <h2 id="sheet-title">Triage Engine &amp; Privacy Boundary</h2>
             </div>
 
             <p className="xe-sheet-lead">
               {state.ai
-                ? "GEMINI_API_KEY is active on this server. Bounded tool loops inspect aliased metadata and cannot open or close remediation tickets."
-                : "No GEMINI_API_KEY is set on this server, so Xenon ranks findings using deterministic local rules. Zero payloads leave your machine."}
+                ? (state.engine.name ?? "The connected model") +
+                  " is active for this workspace. Bounded tool loops inspect aliased metadata and cannot open or close remediation tickets."
+                : "No model is connected for this workspace, so Xenon ranks findings using deterministic local rules. Zero payloads leave your machine."}
             </p>
 
             <div className="xe-boundary-split">
@@ -235,7 +241,7 @@ export function Sheet({
                 </p>
               </div>
               <div className="xe-boundary-pane">
-                <span className="xe-pane-label">Shared with Gemini tools</span>
+                <span className="xe-pane-label">Shared with model tools</span>
                 <p>
                   Internal IDs (XE-101), severity level, aliased paths, ref
                   counts, and conflict flags only.

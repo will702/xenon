@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { clean, compare, levels, type Finding } from "../reports/index.ts";
+import type { Coverage } from "../reports/coverage.ts";
+import type { Tool } from "../providers/types.ts";
+import { clean, compare, levels, redact, type Finding } from "../reports/index.ts";
 export type Prior = {
   id: string;
   rule: string;
@@ -15,6 +17,7 @@ export type Context = {
   findings: Finding[];
   after?: Finding[];
   prior?: Prior[];
+  coverage?: Record<string, Coverage>;
   demo: boolean;
 };
 class Refusal extends Error {}
@@ -68,8 +71,9 @@ export function aliases(findings: Finding[]) {
       "(?<![\\w-])(?:" + known.map(escape).join("|") + ")(?![\\w-])",
       "g",
     );
+  // Known paths first, so a long file name becomes an alias and not "[redacted]".
   const hide = (s: string) =>
-    (pattern ? s.replace(pattern, (name) => names.get(name)!) : s)
+    redact(pattern ? s.replace(pattern, (name) => names.get(name)!) : s)
       // Anything else joined by slashes, with or without an extension.
       .replace(/(?:\b[a-z]:)?[\w.@~+%-]*(?:[\\/]+[\w.@~+%-]+)+[\\/]*/gi, "[path]");
   const restore = (s: string, show: (path: string) => string) =>
@@ -102,7 +106,7 @@ const show = (f: Finding, names: ReturnType<typeof aliases>) => ({
   count: f.refs.length,
   conflict: f.conflict,
 });
-export const declarations: Record<string, unknown> = {
+export const declarations: Record<string, Tool> = {
   project_context: {
     name: "project_context",
     description:
@@ -113,12 +117,12 @@ export const declarations: Record<string, unknown> = {
     description:
       "List findings with severity, rule, untrusted title, evidence counts and conflicts. Supports filtering.",
     parameters: {
-      type: "OBJECT",
+      type: "object",
       properties: {
-        level: { type: "STRING", enum: [...levels] },
-        conflict: { type: "BOOLEAN" },
-        limit: { type: "INTEGER" },
-        offset: { type: "INTEGER" },
+        level: { type: "string", enum: [...levels] },
+        conflict: { type: "boolean" },
+        limit: { type: "integer" },
+        offset: { type: "integer" },
       },
     },
   },
@@ -127,8 +131,8 @@ export const declarations: Record<string, unknown> = {
     description:
       "Retrieve untrusted rule, title, tool, aliased path and line for up to twenty finding IDs. Required before proposing, deferring or citing them.",
     parameters: {
-      type: "OBJECT",
-      properties: { ids: { type: "ARRAY", items: { type: "STRING" } } },
+      type: "object",
+      properties: { ids: { type: "array", items: { type: "string" } } },
       required: ["ids"],
     },
   },
@@ -140,7 +144,7 @@ export const declarations: Record<string, unknown> = {
   compare_reports: {
     name: "compare_reports",
     description:
-      "Compare the baseline with the follow-up report: missing, persistent and added findings.",
+      "Compare the baseline with the follow-up report: missing, persistent and added findings. For missing ones, coverage says whether the follow-up looked for them.",
   },
 };
 export function session(ctx: Context) {
@@ -269,7 +273,10 @@ export function session(ctx: Context) {
       return {
         note:
           "A finding that is not visible in the follow-up is not proof of a fix. Scanning coverage may differ.",
-        missing: diff.missing.map((f) => f.id),
+        missing: diff.missing.map((f) => ({
+          id: f.id,
+          coverage: ctx.coverage?.[f.id]?.status ?? "unknown",
+        })),
         persistent: diff.persistent.map((f) => f.id),
         added: diff.added.map((f) => {
           listed.add(f.id);

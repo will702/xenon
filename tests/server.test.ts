@@ -49,7 +49,7 @@ it("stores objects in a folder and refuses keys outside it", async () => {
 });
 it("applies migrations once and limits requests per key", async () => {
   const { db } = sqlite(":memory:");
-  expect(migrate(db, "migrations")).toEqual(["0001.sql", "0002.sql"]);
+  expect(migrate(db, "migrations")).toEqual(["0001.sql", "0002.sql", "0003.sql", "0004.sql", "0005.sql", "0006.sql", "0007.sql", "0008.sql", "0009.sql", "0010.sql"]);
   expect(migrate(db, "migrations")).toEqual([]);
   const limit = limiter(2, 60);
   const results = [];

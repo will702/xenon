@@ -1,18 +1,27 @@
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { getCookie, setCookie } from "hono/cookie";
+import { setCookie } from "hono/cookie";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import before from "../../fixtures/before.json" with { type: "json" };
 import after from "../../fixtures/after.json" with { type: "json" };
-import { align, parse, compare } from "../../packages/reports/index.ts";
-import { analyze, type Settings } from "../../packages/agent/index.ts";
+import { align, parse, compare, redact } from "../../packages/reports/index.ts";
+import { coverage } from "../../packages/reports/coverage.ts";
+import { missing, probe, ProviderError } from "../../packages/providers/index.ts";
+import { analyze } from "../../packages/agent/index.ts";
 import { verifyFixes } from "../../packages/agent/verify.ts";
 import { ask } from "../../packages/agent/ask.ts";
 import type { Prior } from "../../packages/agent/tools.ts";
 import type { State, Decision } from "../../packages/shared/state.ts";
-import { genesis, seal, sha256 as digest } from "../../packages/shared/seal.ts";
-export type Env = Settings & {
+import { allowed } from "../../packages/policy/index.ts";
+import { sha256 as digest } from "../../packages/shared/seal.ts";
+import { account, actor, guestCookie, locate, site, type Space } from "./account.ts";
+import { jobs } from "./jobs.ts";
+import { runner } from "./runner.ts";
+import { change, createSpace, erase, leased, sample } from "./space.ts";
+import { checkpoint, latest, publishes, type Publishing } from "./checkpoint.ts";
+import { choose, connect, disconnect, forget, type Settings } from "./engine.ts";
+export type Env = Settings & Publishing & {
   LIMIT: RateLimit;
   DB: D1Database;
   REPORTS: R2Bucket;
@@ -64,7 +73,15 @@ const prior = (d: State): Prior[] => [
     }),
   ),
 ];
-const scope = "xenon_session";
+/** A run that failed. Provider errors carry fixed text, so they are safe to show. */
+const failed = (message: string) => (cause: unknown) => {
+  if (cause instanceof HTTPException) throw cause;
+  throw new HTTPException(503, {
+    message: cause instanceof ProviderError ? cause.message + " " + message : message,
+  });
+};
+const by = (run: { mode: string; model?: string }) =>
+  run.mode + (run.model ? " " + run.model : "");
 app.use(
   "/api/*",
   bodyLimit({
@@ -98,69 +115,49 @@ app.get("/api/health", async (c) => {
   return c.json({ ok: true });
 });
 app.post("/api/session", async (c) => {
-  const token = crypto.randomUUID(),
-    id = await digest(token);
-  const data: State = {
-    project: "PasarKita",
-    demo: true,
-    report: crypto.randomUUID(),
-    findings: await parse(before),
-    tickets: [],
-    decisions: [],
-  };
-  const json = JSON.stringify(data),
-    entry = {
-      prev: genesis,
-      version: 0,
-      created: new Date().toISOString(),
-      event: "Workspace opened with the PasarKita sample",
-      digest: await digest(json),
-    };
-  await c.env.DB.prepare(
-    "INSERT INTO spaces(id,data,event,expires,changed,digest,head) VALUES(?,?,?,?,?,?,?)",
-  )
-    .bind(
-      id,
-      json,
-      entry.event,
-      Date.now() + 30 * 86400000,
-      entry.created,
-      entry.digest,
-      await seal(entry),
-    )
-    .run();
-  setCookie(c, scope, token, {
+  const token = crypto.randomUUID();
+  await createSpace(c.env.DB, await sample(), Date.now() + 30 * 86400000, undefined, token);
+  setCookie(c, guestCookie, token, {
     httpOnly: true,
     secure: c.req.url.startsWith("https:"),
     sameSite: "Strict",
     path: "/",
     maxAge: 2592000,
   });
+  forget(c);
   return c.json({ ok: true });
 });
+app.route("/api/account", account);
+app.route("/api/jobs", jobs);
+app.route("/api/runner", runner);
 app.all("/api/:action", async (c) => {
   const action = c.req.param("action"),
     auth = c.req.header("authorization");
-  const token = auth ? auth.match(/^Bearer (.+)$/)?.[1] : getCookie(c, scope);
   const db = c.env.DB;
-  const row =
-    token &&
-    (await db
-      .prepare(
-        "SELECT * FROM spaces WHERE " +
-          (auth ? "client" : "id") +
-          "=? AND expires>?",
-      )
-      .bind(await digest(token), Date.now())
-      .first<{
-        id: string;
-        version: number;
-        data: string;
-        head: string | null;
-      }>());
+  const bearer = auth?.match(/^Bearer (.+)$/)?.[1];
+  const found = !auth
+    ? await locate(c)
+    : bearer && {
+        session: undefined,
+        row: await db
+          .prepare("SELECT * FROM spaces WHERE client=? AND expires>?")
+          .bind(await digest(bearer), Date.now())
+          .first<Space>(),
+      };
+  const row = found && found.row;
   if (!row) throw new HTTPException(401, { message: "This workspace session has expired." });
+  if (!allowed(auth ? "client" : actor(found.session), action)) {
+    if (!auth) throw bad();
+    throw new HTTPException(403, {
+      message:
+        action === "ask"
+          ? "Agent chat is only available on the web."
+          : "Decisions and settings can only be changed on the web.",
+    });
+  }
   const { id, version } = row;
   const data: State = JSON.parse(row.data);
+  const { engine, view } = await choose(c, id, data, !!auth, action === "probe", found.session);
   if (action === "state" && c.req.method === "GET") {
     const history = (
       await db
@@ -170,59 +167,86 @@ app.all("/api/:action", async (c) => {
         .bind(id)
         .all()
     ).results;
-    return c.json({ ...data, version, ai: !!c.env.GEMINI_API_KEY, history });
+    return c.json({ ...data, version, ai: !!engine, accounts: !!site(c), engine: view, history });
   }
   if (action === "proof" && c.req.method === "GET") {
     const { results } = await db
       .prepare(
-        "SELECT version,created,event,prev,digest,hash FROM history WHERE space=? AND version<=? ORDER BY version",
+        "SELECT version,created,event,prev,digest,hash,format,actor,evidence FROM history WHERE space=? AND version<=? ORDER BY version",
       )
       .bind(id, version)
       .all();
-    return c.json({ entries: results, state: row.data });
+    return c.json({
+      entries: results,
+      state: row.data,
+      checkpoint: await latest(c.env, id),
+      publishes: publishes(c.env).on,
+    });
   }
   if (c.req.method !== "POST") throw bad();
-  if (auth && !["import", "analyze", "compare", "verify"].includes(action))
-    throw new HTTPException(403, {
-      message: action === "ask" ? "Agent chat is only available on the web." : "Decisions can only be made on the web.",
-    });
   const body = await c.req.json().catch(() => {
     throw bad();
   });
   if (!body || typeof body !== "object") throw bad();
+  const work = <T>(run: () => Promise<T>) => (engine ? leased(db, id, run) : run());
   const stale = () =>
     new HTTPException(409, {
       message: "This workspace changed somewhere else. Reload to see the latest version.",
     });
   if (body.version !== version) throw stale();
   let event = "",
-    key: string | undefined;
+    key: string | undefined,
+    evidence: string | undefined,
+    commit: (() => void | Promise<void>) | undefined;
+  if (view.blocked && ["analyze", "verify", "ask", "probe"].includes(action))
+    throw bad(view.blocked);
   if (action === "key") {
     key = crypto.randomUUID();
     event = "Client key replaced";
+  } else if (action === "connect") {
+    ({ event, commit } = await connect(c, id, data, body, found.session));
+  } else if (action === "disconnect") {
+    if (!data.connection) throw bad();
+    delete data.connection;
+    commit = () => disconnect(c, id);
+    event = "Model disconnected";
+  } else if (action === "probe") {
+    if (!engine || view.source !== "own") throw bad("Connect a model first.");
+    const tested = await work(() => probe(engine, AbortSignal.timeout(90000)));
+    data.connection!.tested = tested;
+    event =
+      "Connection test " +
+      (tested.error || missing(tested).length ? "failed" : "passed") +
+      " · " +
+      view.name +
+      " " +
+      view.model;
   } else if (action === "import" || action === "compare") {
     const demo = body.demo === true;
-    const findings = await parse(
-      demo ? (action === "import" ? before : after) : body.report,
-    ).catch(() => {
+    const raw = demo ? (action === "import" ? before : after) : body.report;
+    const findings = await parse(raw).catch(() => {
       throw bad(
         "Use a SARIF 2.1.0 report with at most 8 runs and 200 results.",
       );
     });
     const report = crypto.randomUUID();
-    await c.env.REPORTS.put(id + "/" + report, JSON.stringify(findings));
+    const copy = JSON.stringify(findings);
+    evidence = await digest(copy);
+    await c.env.REPORTS.put(id + "/" + report, copy);
     if (action === "import") {
       data.demo = demo;
       data.findings = findings;
       data.report = report;
       delete data.run;
       delete data.after;
+      delete data.coverage;
       delete data.verification;
       data.decisions = [];
       data.chat = [];
       event = "Report imported · " + findings.length + " findings · " + report;
     } else {
       data.after = align(data.findings, findings);
+      data.coverage = coverage(raw, compare(data.findings, findings).missing);
       delete data.verification;
       event =
         "Follow-up loaded · " +
@@ -246,45 +270,36 @@ app.all("/api/:action", async (c) => {
             (a, b) => Number(b.conflict) - Number(a.conflict),
           )
         : data.findings;
-    data.run = await analyze(list, goal, c.env, {
+    data.run = await work(() => analyze(list, goal, engine, {
       demo: data.demo,
       prior: prior(data),
       maxProposals: input.maxProposals ?? 3,
-    }).catch(() => {
-      throw new HTTPException(503, {
-        message:
-          "The analysis failed. Try again. Earlier decisions are still saved.",
-      });
-    });
+    })).catch(failed("The analysis failed. Earlier decisions are still saved."));
     event =
-      "Analysis by " + data.run.mode + " · " + data.run.trace.join(" → ");
+      "Analysis by " + by(data.run) + " · " + data.run.trace.join(" → ");
   } else if (action === "verify") {
     if (!data.after) throw bad("Load a follow-up report first.");
-    data.verification = await verifyFixes(data.findings, data.after, c.env, {
+    const { after } = data;
+    data.verification = await work(() => verifyFixes(data.findings, after, engine, {
       demo: data.demo,
       prior: prior(data),
-    }).catch(() => {
-      throw new HTTPException(503, { message: "The fix check failed. Try again." });
-    });
+      coverage: data.coverage,
+    })).catch(failed("The fix check failed."));
     event =
       "Fix check by " +
-      data.verification.mode +
+      by(data.verification) +
       " · " +
       data.verification.trace.join(" → ");
   } else if (action === "ask") {
-    if (!c.env.GEMINI_API_KEY) throw bad("Agent chat needs a Gemini key.");
-    const { question } = z
-      .object({ question: z.string().trim().min(1).max(500) })
-      .parse({ question: body.question });
-    const message = await ask(question, data.chat ?? [], data.findings, c.env, {
+    if (!engine) throw bad("Agent chat needs a model. Add one in Connect.");
+    const question = z.string().trim().min(1).max(500).parse(body.question);
+    const message = await work(() => ask(question, data.chat ?? [], data.findings, engine, {
       demo: data.demo,
       prior: prior(data),
       after: data.after,
-    }).catch(() => {
-      throw new HTTPException(503, { message: "The agent did not answer. Try again." });
-    });
+    })).catch(failed("The agent did not answer."));
     data.chat = [...(data.chat ?? []), message].slice(-20);
-    event = "Question to the agent · " + question.slice(0, 80);
+    event = "Question to the agent · " + message.question.slice(0, 80);
   } else if (action === "decide") {
     const input = z
       .object({
@@ -317,9 +332,9 @@ app.all("/api/:action", async (c) => {
         " " +
         input.status +
         (decision.ticket ? " as " + decision.ticket : ""),
-      input.owner,
-      input.action,
-      input.check,
+      redact(input.owner),
+      redact(input.action),
+      redact(input.check),
       data.report,
     ].join(" · ");
   } else if (action === "ticket") {
@@ -333,29 +348,17 @@ app.all("/api/:action", async (c) => {
   const json = JSON.stringify(data);
   if (new TextEncoder().encode(json).length > 1500000)
     throw bad("This workspace is full.");
-  const entry = {
-    prev: row.head ?? genesis,
-    version: version + 1,
-    created: new Date().toISOString(),
-    event,
-    digest: await digest(json),
-  };
-  const update = await db
-    .prepare(
-      "UPDATE spaces SET data=?,event=?,changed=?,digest=?,head=?,version=version+1,client=coalesce(?,client) WHERE id=? AND version=?",
-    )
-    .bind(
+  const update = await (
+    await change(db, row, {
       json,
       event,
-      entry.created,
-      entry.digest,
-      await seal(entry),
-      key ? await digest(key) : null,
-      id,
-      version,
-    )
-    .run();
+      evidence,
+      actor: auth ? "client" : found.session ? "account" : "guest",
+      client: key && (await digest(key)),
+    })
+  ).run();
   if (!update.meta.changes) throw stale();
+  await commit?.();
   return c.json({ ok: true, key });
 });
 app.onError((e, c) => {
@@ -376,23 +379,16 @@ export async function purge(
     .bind(now)
     .all<{ id: string }>();
   for (const { id } of results) {
-    let cursor: string | undefined;
-    do {
-      const page = await env.REPORTS.list({ prefix: id + "/", cursor });
-      if (page.objects.length)
-        await env.REPORTS.delete(page.objects.map((o) => o.key));
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor);
-    await env.DB.prepare("DELETE FROM history WHERE space=?").bind(id).run();
-    await env.DB.prepare("DELETE FROM spaces WHERE id=? AND expires<=?")
-      .bind(id, now)
-      .run();
+    await erase(env, id);
   }
+  await env.DB.prepare("DELETE FROM sessions WHERE expires<=?").bind(now).run();
+  await env.DB.prepare("DELETE FROM challenges WHERE expires<=?").bind(now).run();
   return results.length;
 }
 export default {
   fetch: app.fetch,
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(purge(env).then((n) => console.log("purge", n)));
+    ctx.waitUntil(checkpoint(env).then((n) => console.log("checkpoints", n)));
   },
 } satisfies ExportedHandler<Env>;

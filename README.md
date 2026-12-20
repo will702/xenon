@@ -12,7 +12,8 @@
   <img alt="React 19" src="https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB">
   <img alt="Hono" src="https://img.shields.io/badge/Hono-4-E36002?logo=hono&logoColor=white">
   <img alt="Cloudflare Workers" src="https://img.shields.io/badge/Cloudflare-Workers%20%C2%B7%20D1%20%C2%B7%20R2-F38020?logo=cloudflare&logoColor=white">
-  <img alt="Gemini" src="https://img.shields.io/badge/Gemini-function%20calling-8E75B2?logo=googlegemini&logoColor=white">
+  <img alt="Model: Anthropic, OpenAI, Gemini" src="https://img.shields.io/badge/Model-Anthropic%20%C2%B7%20OpenAI%20%C2%B7%20Gemini-8E75B2">
+  <img alt="Terraform" src="https://img.shields.io/badge/Terraform-sandbox-7B42BC?logo=terraform&logoColor=white">
   <img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-4547C4">
 </p>
 
@@ -22,7 +23,8 @@
   <a href="#menjalankan-demo">Demo</a> ·
   <a href="#server-sendiri-dengan-docker">Docker</a> ·
   <a href="#cli-dan-mcp">CLI & MCP</a> ·
-  <a href="#pengujian-dan-penerapan">Pengujian</a>
+  <a href="#pengujian-dan-penerapan">Pengujian</a> ·
+  <a href="#status-dan-celah-yang-diketahui">Status</a>
 </p>
 
 ## Fitur
@@ -30,11 +32,35 @@
 | | Fitur | Penjelasan |
 |---|---|---|
 | 📥 | **Impor SARIF 2.1.0** | Entri berulang dikelompokkan. Contoh sintetis: 24 entri menjadi 6 temuan. |
-| 🤖 | **Agen prioritas** | Gemini memanggil alat dan mengusulkan paling banyak 3 prioritas. |
+| 🤖 | **Agen prioritas** | Model pilihan Anda memanggil alat dan mengusulkan paling banyak 3 prioritas. |
 | 🔎 | **Jejak bukti** | Setiap temuan menautkan referensi `runs[i].results[j]`. |
 | ✅ | **Persetujuan manusia** | Tiket hanya lahir dari persetujuan di web. |
-| 🔁 | **Perbandingan rilis** | Menandai temuan bertahan, tidak terlihat dan baru. |
+| 🔁 | **Perbandingan rilis** | Menandai temuan bertahan, tidak terlihat dan baru, serta apakah pemindaian lanjutan memang memeriksanya. |
 | 🔌 | **Tiga antarmuka** | Web, CLI dan server MCP memakai API yang sama. |
+| 🔑 | **Akun passkey dan catatan tersegel** | Persetujuan ditandatangani passkey atas rencana persis; catatan bisa diperiksa dengan verifier mandiri. |
+| 🛠️ | **Runner dan perbaikan** | Di komputer Anda: kode berjalan di sandbox Docker, Xenon sendiri yang menjalankan tes dan pemindai, lalu membuka pull request. |
+| 🌐 | **Pemeriksaan situs produksi** | Hanya `GET` ke situs yang terbukti milik Anda; mengikuti perbaikan sampai terlihat di produksi. |
+| 🏗️ | **Perubahan infrastruktur** | Terraform dari kode yang sudah di-merge, bawaannya Cloudflare, setelah persetujuan atas rencana persis. |
+
+Empat baris terakhir adalah fitur opsional di balik `XENON_FEATURES`.
+
+## Status dan celah yang diketahui
+
+Keenam tahap pengembangan sudah di-merge ke `main`. Rincian lengkap ada di [docs/architecture/status.md](docs/architecture/status.md), dan pembagian tugas lanjutan di [docs/tasks](docs/tasks/README.md). Ringkasnya:
+
+**Belum diverifikasi dengan layanan sungguhan:**
+- Model sungguhan dari dua penyedia (perlu kunci API, berbayar). Yang lolos adalah model tiruan lewat keempat adapter.
+- Pull request GitHub sungguhan lewat runner, situs publik sungguhan, dan akun Cloudflare sungguhan dengan state jarak jauh.
+- Mematikan proses runner di tengah pull request atau `terraform apply`. Tes hanya meniru hasil yang hilang setelah aksi.
+- Pendaftaran passkey di server yang sudah di-deploy.
+
+**Belum dibuat:**
+- Gerbang ketik-nama untuk hapus data, rotasi rahasia, IAM dan DNS. Lewat Terraform, semua itu memakai persetujuan passkey atas rencana persis.
+- Merge dan deploy oleh agen: manusia yang melakukannya, Xenon hanya mengamati.
+- CI. Tes dijalankan dengan tangan.
+- Checkpoint publik perlu kunci dan repositori tujuan; tanpa itu tidak ada yang diterbitkan.
+
+**Batas yang disengaja** (kontainer bukan mesin virtual, deteksi rahasia berbasis pola, kode Terraform yang di-merge bisa membaca token) ada di [threat-model.md](docs/architecture/threat-model.md).
 
 ## Arsitektur
 
@@ -50,14 +76,29 @@ flowchart LR
     D[("D1: keadaan dan riwayat")]
     R[("R2: salinan laporan")]
   end
-  G["Gemini API"]
-  W -- "kuki HttpOnly" --> A
+  G["Penyedia model: Anthropic, OpenAI, Gemini atau yang kompatibel"]
+  subgraph PC["Komputer Anda (opsional)"]
+    S["Runner: supervisor, memegang kredensial"]
+    X["Sandbox Docker: tanpa root, jaringan mati atau daftar host"]
+  end
+  H["Git remote dan GitHub"]
+  P["Situs produksi"]
+  T["Cloudflare atau cloud lain"]
+  W -- "kuki HttpOnly, passkey" --> A
   C -- "kunci Bearer" --> A
   M -- "kunci Bearer" --> A
   A <--> D
   A --> R
-  A <-- "metadata terbatas" --> G
+  A <-- "triase: metadata terbatas" --> G
+  S -- "kunci runner: ambil pekerjaan, periksa tanda tangan passkey" --> A
+  S -- "tes, pemindai, Terraform" --> X
+  S <-- "perbaikan: kode, bila diizinkan" --> G
+  S -- "push dan pull request, setelah disetujui" --> H
+  S -- "GET saja, setelah bukti kepemilikan" --> P
+  X -- "plan: token baca. apply: token ubah" --> T
 ```
+
+Server tidak pernah memegang token Git, token cloud atau berkas kode. Runner memeriksa sendiri setiap tanda tangan passkey dan tidak mempercayai server untuk itu.
 
 ### Alur keputusan
 
@@ -65,13 +106,13 @@ flowchart LR
 sequenceDiagram
   actor U as Pengembang
   participant A as API
-  participant G as Gemini
+  participant G as Model
   participant D as D1
   U->>A: Impor SARIF
   A->>A: Validasi, samarkan, kelompokkan
   A->>D: Simpan temuan
   U->>A: Jalankan analisis
-  loop Maksimal 6 putaran
+  loop Maksimal 12 putaran
     A->>G: Hasil alat dan metadata
     G-->>A: project_context, inventory, evidence, propose
   end
@@ -79,6 +120,69 @@ sequenceDiagram
   A->>D: Simpan usulan
   U->>A: Setujui atau tolak (web saja)
   A->>D: Tiket dan riwayat, terikat versi
+```
+
+### Dari temuan sampai produksi
+
+Bagian ini opsional dan berjalan di runner. Model hanya mengusulkan; Xenon yang menjalankan tes dan pemindai, dan manusia yang menyetujui serta me-merge.
+
+```mermaid
+sequenceDiagram
+  actor U as Pengembang
+  participant A as API
+  participant S as Runner
+  participant X as Sandbox
+  participant G as Model
+  participant H as GitHub
+  participant P as Situs produksi
+  U->>S: runner fix proyek XE-101
+  loop Maksimal 3 percobaan
+    S->>G: Kode dan hasil alat
+    G-->>S: Usulan perubahan dan tes baru
+    S->>X: Tes baru harus gagal di kode lama, lalu seluruh tes dan pemindai
+  end
+  S->>A: Rencana push: commit dan daftar berkas
+  U->>A: Setujui dengan passkey
+  S->>A: Ambil persetujuan
+  S->>S: Periksa tanda tangan, baca ulang remote, tandai terpakai
+  S->>H: Push cabang xenon/* dan buka pull request
+  U->>H: Tinjau dan merge
+  S->>P: GET berkas rilis dan probe temuan
+  S->>A: merged, deployed, production-verified
+```
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> patched
+  patched --> test_verified: tes baru gagal di kode lama, semua tes lolos, pemindai bersih
+  test_verified --> proposed: pull request terbuka
+  proposed --> merged: manusia me-merge
+  merged --> deployed: situs menyebut commit yang memuat perbaikan
+  deployed --> production_verified: probe pernah menunjukkan masalahnya, sekarang tidak
+```
+
+### Perubahan infrastruktur
+
+```mermaid
+sequenceDiagram
+  actor U as Pengembang
+  participant A as API
+  participant S as Runner
+  participant X as Sandbox Terraform
+  participant T as Cloud
+  U->>S: runner infra proyek
+  S->>S: Commit harus sudah di-merge
+  S->>X: init tanpa token, tolak provider asing dan provisioner
+  X->>T: plan dengan token baca
+  S->>A: Rencana: perubahan, yang tidak bisa dibatalkan, cara kembali
+  U->>A: Setujui dengan passkey
+  S->>S: Periksa tanda tangan
+  X->>T: plan ulang dengan token baca
+  S->>S: Teks harus sama persis, tandai terpakai
+  X->>T: apply dengan token ubah
+  X->>T: plan lagi dengan token baca: harus kosong
+  S->>A: Hasil, atau commit untuk kembali
 ```
 
 ## Menjalankan demo
@@ -91,7 +195,7 @@ npm ci
 npm run dev
 ```
 
-Buka http://127.0.0.1:8787. Peramban menerima ruang PasarKita tersendiri melalui kuki HttpOnly selama 30 hari. Tidak perlu akun atau kata sandi. Gunakan profil baru untuk memulai ruang terpisah. Perubahan antarmuka memerlukan pembangunan ulang.
+Buka http://127.0.0.1:8787. Peramban menerima ruang PasarKita tersendiri melalui kuki HttpOnly selama 30 hari. Tidak perlu akun atau kata sandi. Bila fitur akun aktif, ruang tamu bisa disimpan dengan passkey. Gunakan profil baru untuk memulai ruang terpisah. Perubahan antarmuka memerlukan pembangunan ulang.
 
 Antarmuka web berbahasa Inggris.
 
@@ -123,19 +227,26 @@ DOMAIN=xenon.contoh.id docker compose --profile https up -d --build
 | `DATA_DIR` | `/data` di image | Basis data SQLite dan salinan laporan |
 | `TRUST_PROXY` | `1` di compose | Baca `X-Forwarded-For/Proto` dari reverse proxy. Matikan bila port dibuka langsung ke internet |
 | `RATE_LIMIT`, `RATE_PERIOD` | `30`, `60` | Batas POST per IP per periode (detik) |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | kosong | Mode agen Gemini |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | kosong | Satu kunci Gemini untuk seluruh server |
+| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`) |
+| `XENON_SECRET` | kosong | Mengenkripsi kunci pengguna di kuki, minimal 32 karakter. Tanpa ini `providers` tetap mati. Menggantinya membuat kunci tersimpan tidak bisa dibuka lagi |
+| `XENON_ORIGIN` | kosong | Alamat persis situs, wajib untuk `accounts`. Di komputer sendiri pakai `http://localhost:8787`, bukan `127.0.0.1` |
 
 Migrasi di `migrations/` diterapkan otomatis saat server mulai. Ruang kedaluwarsa dibersihkan setiap jam. Di Cloudflare, pembersihan berjalan lewat Cron Trigger harian. `GET /api/health` dipakai untuk healthcheck. Tanpa Docker, jalankan `npm run build` lalu `npm start` (Node.js 24). Cadangkan volume dengan `docker compose cp xenon:/data ./cadangan`. Bila Docker Hub membatasi unduhan, ganti base image lewat `--build-arg NODE_IMAGE=<mirror>/node:24-slim`.
 
 ## Mesin analisis
 
-Tanpa kunci, demo menggunakan aturan deterministik yang ditandai di layar. Untuk penilaian agen AI, isi berkas lokal `.dev.vars` yang diabaikan Git dengan `GEMINI_API_KEY` dan opsional `GEMINI_MODEL` (bawaan `gemini-2.5-flash`) serta `GEMINI_THINKING` (anggaran token penalaran; tanpa ini memakai bawaan model). Pilih model yang tersedia di akun dan mendukung pemanggilan fungsi. Mulai ulang Wrangler. Uji dengan kunci valid sebelum merekam.
+Tanpa kunci, demo menggunakan aturan deterministik yang ditandai di layar. Untuk penilaian agen AI, isi berkas lokal `.dev.vars` yang diabaikan Git dengan `GEMINI_API_KEY` dan opsional `GEMINI_MODEL` (bawaan `gemini-3.5-flash-lite`) serta `GEMINI_THINKING` (anggaran token penalaran; tanpa ini memakai bawaan model). Pilih model yang tersedia di akun dan mendukung pemanggilan fungsi. Mulai ulang Wrangler. Uji dengan kunci valid sebelum merekam.
 
-Agen Gemini memanggil alat bertahap: konteks proyek, inventaris temuan, bukti untuk temuan yang dipilih, keputusan manusia sebelumnya, lalu usulan dan catatan penundaan. Tujuan analisis bisa dipilih atau ditulis bebas hingga 300 karakter; batas usulan diatur 3–20. Setiap usulan berisi penanggung jawab, tindakan, kriteria penerimaan, alasan prioritas, serta perkiraan kategori OWASP, CWE dari daftar tetap dan tingkat keyakinan. Temuan yang tidak diusulkan dicatat sebagai ditunda beserta alasannya; catatan ini bukan keputusan.
+Dengan `XENON_FEATURES=providers` dan `XENON_SECRET`, setiap pengguna dapat memilih Anthropic, OpenAI atau Gemini beserta model dan kuncinya di **Connect**. Kunci dienkripsi di kuki HttpOnly yang berakhir bersama sesi peramban, terikat pada satu ruang, penyedia dan alamat, dan tidak disimpan di server kecuali Anda memilih menyimpannya di akun. Server tetap melihat kunci saat agen berjalan. CLI dan MCP hanya bisa memakai kunci yang disimpan. Jika model pilihan tidak bisa dipakai, analisis diblokir dengan alasannya dan tidak diganti diam-diam. Model di luar daftar `packages/providers/models.ts` harus lulus **Test connection** lebih dulu. `custom-url` menambah alamat HTTPS publik yang kompatibel dengan OpenAI. Di Docker, koneksi dikunci ke alamat IP yang sudah diperiksa. Di Workers, pemeriksaan DNS terjadi sebelum koneksi, sehingga masih ada celah kecil bila jawaban DNS berubah di antaranya.
 
-Model menerima ID, tingkat, aturan dan judul yang telah disamarkan untuk seluruh temuan, serta alat, alias lokasi berkas (misalnya `file-01.ts`) dan nomor baris hanya untuk temuan yang diminta lewat alat bukti. Lokasi berkas asli tidak dikirim, termasuk yang Anda ketik di tujuan atau pertanyaan, dan baru dikembalikan saat jawaban ditampilkan. Jalur di dalam teks bebas dikenali dengan pola, jadi tetap gunakan laporan yang sudah dibersihkan. Keputusan sebelumnya, tujuan dan pertanyaan ikut dikirim. Referensi sumber tidak dikirim. Server menolak ID yang belum diperiksa, CWE di luar daftar dan jumlah usulan yang tidak sesuai di ruang demo; penolakan dikembalikan ke model untuk diperbaiki dalam batas 12 langkah dan 90 detik. Satu kegagalan jaringan dicoba ulang sekali. Jika model gagal total, analisis berhenti dan keputusan sebelumnya tetap tersimpan. Hasil sebagian ditandai. Penggunaan token tercatat pada jejak. Hasil ini tidak membuktikan adanya kerentanan maupun keberhasilan perbaikan.
+Setiap proses dibatasi 16 permintaan jaringan, 80 pemanggilan alat, 400.000 token dan $1, dengan satu proses per ruang. Balasan terakhir bisa sedikit melewati batas token atau biaya. Bila harga model tidak diketahui, hanya token yang ditampilkan.
 
-Setelah laporan lanjutan dimuat, **Check fixes** meminta agen menilai setiap temuan yang hilang, bertahan atau baru: kemungkinan diperbaiki, perlu pemindaian ulang, masih terlihat atau temuan baru. Penilaian ini saran; status tiket hanya berubah lewat tombol konfirmasi di web. Tanpa kunci, pembanding memakai aturan lokal yang konservatif.
+Agen memanggil alat bertahap: konteks proyek, inventaris temuan, bukti untuk temuan yang dipilih, keputusan manusia sebelumnya, lalu usulan dan catatan penundaan. Tujuan analisis bisa dipilih atau ditulis bebas hingga 300 karakter; batas usulan diatur 3–20. Setiap usulan berisi penanggung jawab, tindakan, kriteria penerimaan, alasan prioritas, serta perkiraan kategori OWASP, CWE dari daftar tetap dan tingkat keyakinan. Temuan yang tidak diusulkan dicatat sebagai ditunda beserta alasannya; catatan ini bukan keputusan.
+
+Model menerima ID, tingkat, aturan dan judul yang telah disamarkan untuk seluruh temuan, serta alat, alias lokasi berkas (misalnya `file-01.ts`) dan nomor baris hanya untuk temuan yang diminta lewat alat bukti. Lokasi berkas asli tidak dikirim, termasuk yang Anda ketik di tujuan atau pertanyaan, dan baru dikembalikan saat jawaban ditampilkan. Jalur di dalam teks bebas dikenali dengan pola, jadi tetap gunakan laporan yang sudah dibersihkan. Keputusan sebelumnya, tujuan dan pertanyaan ikut dikirim. Referensi sumber tidak dikirim. Server menolak ID yang belum diperiksa, CWE di luar daftar dan jumlah usulan yang tidak sesuai di ruang demo; penolakan dikembalikan ke model untuk diperbaiki dalam batas 12 langkah dan 90 detik. Satu kegagalan jaringan dicoba ulang sekali. Jika batas tercapai atau penyedia gagal di tengah jalan, usulan yang sudah ada disimpan dan ditandai sebagai sebagian beserta alasannya. Penggunaan token tercatat pada jejak. Hasil ini tidak membuktikan adanya kerentanan maupun keberhasilan perbaikan.
+
+Setelah laporan lanjutan dimuat, **Check fixes** meminta agen menilai setiap temuan yang hilang, bertahan atau baru: kemungkinan diperbaiki, perlu pemindaian ulang, masih terlihat atau temuan baru. "Kemungkinan diperbaiki" ditolak kecuali laporan lanjutan menyatakan aturan itu dijalankan pada berkas itu (`tool.driver.rules` dan `artifacts` di SARIF). Banyak pemindai tidak mencantumkannya, jadi hasilnya sering "tidak diketahui". Penilaian ini saran; status tiket hanya berubah lewat tombol konfirmasi di web. Tanpa kunci, pembanding memakai aturan lokal yang konservatif.
 
 **Ask the agent** menyediakan tanya jawab tentang laporan aktif di web. Jawaban ditulis dalam bahasa Inggris dan boleh merujuk temuan yang sudah diperiksa agen; rujukan ditampilkan sebagai tautan ke bukti. Dua puluh pesan terakhir disimpan per ruang dan dihapus saat laporan baru diimpor.
 
@@ -143,17 +254,43 @@ Setelah laporan lanjutan dimuat, **Check fixes** meminta agen menilai setiap tem
 
 Setiap perubahan ruang disimpan dengan hash SHA-256 yang mencakup hash entri sebelumnya, waktu, peristiwa dan isi ruang. `GET /api/proof` mengembalikan seluruh rantai, dan halaman **Ledger** menghitung ulang semuanya di peramban. Mengubah, menghapus atau menukar entri akan terdeteksi.
 
-Ini bukan blockchain. Pengelola server dapat menulis ulang seluruh catatan. Tanda terima yang Anda simpan mengungkap penulisan ulang sampai entri itu, bukan entri sesudahnya. Entri sebelum migrasi `0002.sql` tidak tersegel.
+Mulai migrasi `0006.sql`, hash juga mencakup pelaku (tamu, akun atau klien) dan hash laporan yang disimpan. Entri lama tetap bisa diverifikasi.
+
+Ini bukan blockchain. Tanpa checkpoint, pengelola server dapat menulis ulang seluruh catatan. Tanda terima yang Anda simpan mengungkap penulisan ulang sampai entri itu, bukan entri sesudahnya. Entri sebelum migrasi `0002.sql` tidak tersegel.
+
+### Akun
+
+Dengan `accounts` dan `XENON_ORIGIN`, tamu dapat menyimpan ruangnya beserta seluruh catatan memakai passkey di **Connect**, lalu membukanya di perangkat lain. Satu akun memuat hingga 20 ruang. Sesi berlaku 7 hari dan langsung berakhir di server saat keluar. Menambah passkey, menyimpan kunci model dan menghapus ruang memerlukan passkey yang dipakai dalam 10 menit terakhir. Xenon tidak menyimpan nama atau email, jadi akun tidak bisa dipulihkan bila semua passkey hilang.
+
+### Checkpoint publik
+
+Dengan `checkpoints`, server menandatangani daftar hash terakhir dari catatan milik akun, lalu menerbitkannya ke repositori GitHub, log transparansi Sigstore, atau keduanya. Berkas hanya berisi hash dan nomor entri. Jadwalnya setiap jam di Docker dan mengikuti Cron Trigger harian di Cloudflare. Entri setelah checkpoint terakhir masih bisa ditulis ulang. **Entri di log Sigstore bersifat permanen dan tidak bisa dihapus.**
+
+```sh
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve -out checkpoint.pem   # rahasia
+openssl pkcs8 -topk8 -nocrypt -in checkpoint.pem -outform DER | openssl base64 -A     # XENON_CHECKPOINT_KEY
+openssl pkey -in checkpoint.pem -pubout -out publisher.pem                           # simpan di repositori publik
+```
+
+Isi `XENON_CHECKPOINT_REPO` (`pemilik/nama`) dan `XENON_CHECKPOINT_TOKEN` (izin *Contents: write* hanya untuk repositori itu), dan/atau `XENON_CHECKPOINT_LOG=https://rekor.sigstore.dev`.
+
+Pemeriksa mandiri berjalan luring tanpa dependensi. Unduh catatan lewat **Download log**, lalu bandingkan dengan salinan repositori publik:
+
+```sh
+node apps/verify/main.ts xenon-log-12.json --key publisher.pem --checkpoints ../repositori-publik/checkpoints
+```
+
+Kode keluar 3 berarti tidak ada checkpoint yang mencakup catatan itu: masih baru, milik tamu, atau disusun ulang dari awal. `--receipt <hash>` mencocokkan tanda terima yang pernah Anda simpan. Saat mengganti kunci, tambahkan kunci publik baru ke `publisher.pem` tanpa menghapus yang lama.
 
 ## Format dan batas data
 
 Gunakan data sintetis yang telah disamarkan. Lihat [contoh awal](fixtures/before.json) dan [lanjutan](fixtures/after.json). Dukungan SARIF 2.1.0 dibatasi hingga 8 runs, 200 hasil dan 1 MiB per permintaan JSON termasuk pembungkus. Setiap hasil memerlukan ruleId, message.text, satu locations[].physicalLocation.artifactLocation.uri dan nama alat pada run. Kunci kelompok memadukan alat, aturan, lokasi dan primaryLocationLineHash bila tersedia. Alternatifnya memakai nomor baris dan pesan. Bandingkan laporan dengan cakupan yang sama. Perubahan jalur atau format dapat menghasilkan perbedaan semu.
 
-Satu ruang demo menyimpan satu laporan aktif dan satu pembanding. R2 menyimpan salinan terstruktur dengan penyamaran dasar. D1 menyimpan keadaan, keputusan, penolakan terakhir (maksimal 50) dan riwayat. Kuki merupakan akses pemilik ruang demo, tanpa pengelolaan identitas organisasi. Kedaluwarsa membatasi akses, data tersimpan hingga dibersihkan operator. Jangan gunakan data pelanggan. Batasi biaya model di akun penyedia sebelum membuka demo.
+Satu ruang demo menyimpan satu laporan aktif dan satu pembanding. R2 menyimpan salinan terstruktur dengan penyamaran dasar. D1 menyimpan keadaan, keputusan, penolakan terakhir (maksimal 50) dan riwayat. Kuki merupakan akses pemilik ruang demo, tanpa pengelolaan identitas organisasi. Ruang milik akun tidak kedaluwarsa dan dihapus lewat **Connect**. Kedaluwarsa membatasi akses, data tersimpan hingga dibersihkan operator. Jangan gunakan data pelanggan. Batasi biaya model di akun penyedia sebelum membuka demo.
 
 ## CLI dan MCP
 
-Di menu **CLI & MCP**, buat kunci. Rotasi membatalkan kunci sebelumnya. Simpan melalui variabel lingkungan tanpa mencatat kunci di riwayat perintah.
+Di menu **Connect**, buat kunci. Rotasi membatalkan kunci sebelumnya. Simpan melalui variabel lingkungan tanpa mencatat kunci di riwayat perintah.
 
 ```sh
 export XENON_URL=http://127.0.0.1:8787
@@ -179,6 +316,123 @@ Tambahkan server stdio ke klien MCP dengan jalur absolut instalasi Anda.
 
 Alat baca meliputi list_projects, list_findings, get_finding_evidence, get_proposals, get_decisions, summarize_security_status dan compare_reports. draft_remediation_plan menjalankan analisis dengan tujuan dan batas usulan opsional, verify_fixes menjalankan penilaian perbaikan, dan import_report mengunggah berkas SARIF lokal sebagai laporan aktif atau pembanding. Sumber daya `xenon://report/findings`, `proposals` dan `decisions` serta prompt `triage_release` tersedia untuk klien. Klien tidak bisa memberi persetujuan; tanya agen hanya ada di web. Perlakukan teks laporan sebagai data yang tidak dipercaya.
 
+## Runner
+
+Runner mengerjakan kode di komputer Anda sendiri. Perlu Docker 28 atau lebih baru, serta server dengan `XENON_FEATURES=accounts,jobs`. Daftarkan proyek di `~/.xenon/projects.json`:
+
+```json
+{
+  "toko": {
+    "source": "/jalur/lengkap/toko",
+    "remote": "https://github.com/pemilik/toko.git",
+    "install": ["npm", "ci", "--ignore-scripts"],
+    "test": ["npm", "test"],
+    "shareCode": false
+  }
+}
+```
+
+```sh
+node apps/cli/main.ts runner pair https://alamat-xenon     # kode dari Connect
+node apps/cli/main.ts runner start                         # menunggu push yang disetujui
+node apps/cli/main.ts runner work toko xenon/perbaikan     # satu "alat {json}" per baris
+node apps/cli/main.ts runner push toko xenon/perbaikan     # minta persetujuan push
+```
+
+- **Alat:** list_files, read_file, search_code, edit_file, delete_file, install, run_command, run_tests, scan, git_diff, git_commit. Contoh baris: `read_file {"path":"src/a.js"}`.
+- **MCP:** alat yang sama muncul hanya untuk proyek dengan `"shareCode": true`. Kode proyek itu lalu terlihat oleh klien MCP dan penyedia modelnya. Klien memulai dengan `open_work` dan tidak bisa push.
+- **Push:** hanya ke cabang `xenon/*`, dan setiap kali perlu passkey. Runner memeriksa sendiri tanda tangannya. Layar persetujuan dan terminal menampilkan daftar berkas yang berubah, dengan peringatan untuk berkas yang bisa berjalan sendiri seperti alur CI. Terminal juga menampilkan isi perubahannya. Untuk HTTPS, isi `XENON_GIT_TOKEN` dengan token yang hanya berlaku untuk repositori itu. Token hanya dikirim ke `XENON_GIT_TOKEN_HOST`, bawaannya `github.com`.
+- **Hasil commit** ada di salinan milik runner di `~/.xenon/repos`, bukan di folder kerja Anda.
+- **Passkey baru** tidak dikenal oleh runner lama. Passkey yang dihapus tetap dipercaya runner lama. Pasangkan ulang runner setiap kali passkey berubah.
+
+### Memperbaiki temuan
+
+```sh
+export XENON_MODEL_PROVIDER=anthropic XENON_MODEL=claude-sonnet-5-5   # atau openai, gemini, compatible
+read -rs XENON_MODEL_KEY && export XENON_MODEL_KEY
+node apps/cli/main.ts runner fix toko XE-101
+```
+
+Perlu `"shareCode": true` untuk proyek itu, karena penyedia model akan melihat kodenya. Terminal menyebutkan penyedia mana yang menerimanya. Model lokal memakai `compatible` dengan `XENON_MODEL_BASE=http://localhost:11434/v1`. Temuan diambil dari laporan aktif, jadi jalankan `login` lebih dulu.
+
+Model hanya mengusulkan. Xenon sendiri yang memeriksa sebelum membuat commit di `xenon/<id-temuan>`:
+
+1. Tes baru harus gagal pada kode lama, dan bukan karena sesuatu yang diimpornya belum ada.
+2. Seluruh tes harus lulus pada berkas yang persis akan di-commit.
+3. Pemindai asal tidak lagi melaporkan temuan itu dan tidak menemukan masalah baru.
+
+Mengubah tes lama, membungkam aturan, atau mengubah konfigurasi pemeriksaan dan build ditolak. Berkas tempat temuan berada harus ikut berubah. Setelah tiga kali gagal, pekerjaan berhenti dan alasannya dilaporkan. Bila tidak ada tes atau pemindai yang bisa membuktikan perbaikan, statusnya hanya *patched*, bukan *test-verified*. Usulan positif palsu menunggu keputusan Anda di **Connect**.
+
+Untuk remote `https://github.com/`, runner lalu meminta satu persetujuan untuk push dan pull request sekaligus. Tokennya perlu izin *Contents* dan *Pull requests: write*. Dengan `"automaticPr": true`, pull request dibuka tanpa bertanya, tetapi hanya untuk perbaikan *test-verified* yang cuma mengubah berkas temuan itu dan menambah tes baru. Ingat bahwa push sebuah cabang bisa menjalankan CI Anda dengan kode tersebut sebelum ada yang meninjaunya. Bila permintaan terputus, ulangi dengan `runner pr toko xenon/xe-101`. Cabang tujuan diatur lewat `"into"`, bawaannya `main`. Batas satu pekerjaan: 45 menit, 60 permintaan, 2 juta token dan 3 dolar.
+
+### Memeriksa situs produksi
+
+Perlu `XENON_FEATURES=accounts,jobs,sites`. Tambahkan situs di **Connect**, lalu tulis host yang sama di `projects.json`:
+
+```json
+"site": {
+  "host": "toko.example.com",
+  "probes": { "XE-101": { "path": "/unduh?file=../../etc/passwd", "absent": "root:" } }
+}
+```
+
+```sh
+node apps/cli/main.ts runner check toko
+```
+
+Sebelum memeriksa, runner memastikan situs itu milik Anda lewat catatan TXT di `_xenon.<host>` atau berkas `/.well-known/xenon-site.txt`. Ini diulang di setiap pemeriksaan. Selama `runner start` berjalan, situs diperiksa sekali sehari, atau setiap jam bila ada perbaikan yang sudah di-merge dan belum selesai diverifikasi.
+
+Yang dilihat: sertifikat dan versi TLS, header keamanan, kuki, CORS, berkas yang tidak seharusnya publik, source map, pustaka dengan celah yang sudah dikenal, dan commit yang sedang berjalan. Runner hanya mengirim `GET` (dan satu jabat tangan TLS) ke host itu saja, paling banyak satu per detik dan 60 per pemeriksaan. Tombol **Stop checks** menghentikan pemeriksaan yang sedang berjalan dalam sekitar 10 detik. Nama dan versi pustaka publik dikirim ke api.osv.dev; nama situs Anda tidak.
+
+Agar Xenon tahu commit mana yang berjalan, terbitkan `/.well-known/xenon-release.json` saat deploy (alamatnya bisa diganti lewat `"release"`):
+
+```json
+{ "commit": "<40 karakter SHA>", "digest": "sha256:<opsional>" }
+```
+
+- **Deployed:** situs sendiri menyebut commit yang memuat perbaikan itu.
+- **Production-verified:** probe untuk temuan itu pernah memperlihatkan masalahnya pada commit tanpa perbaikan, dan sekarang tidak lagi. Halaman yang error, pindah, atau meminta login tidak dihitung sebagai bukti. Jadi tulis probe **sebelum** perbaikannya di-deploy. `runner start` langsung memeriksa begitu pull request untuk temuan itu terbuka; tanpa itu, jalankan `check` sendiri.
+
+Probe adalah permintaan `GET` yang Anda tulis sendiri. Jangan arahkan ke alamat yang mengubah data. Commit dan digest berasal dari pengakuan situs itu sendiri; Xenon tidak bisa membuktikan bahwa situsnya jujur.
+
+### Mengubah infrastruktur
+
+Perlu `XENON_FEATURES=accounts,jobs,infra`. Xenon menerapkan berkas Terraform yang **sudah di-merge** ke cabang `into`; perubahan infrastruktur dimulai sebagai pull request, bukan panggilan API langsung. Bawaannya untuk Cloudflare:
+
+```json
+"infra": { "dir": "infra", "environment": "production" }
+```
+
+```sh
+export XENON_CF_READ_TOKEN=...   # hanya izin baca
+export XENON_CF_WRITE_TOKEN=...  # izin ubah, sesempit mungkin
+node apps/cli/main.ts runner infra toko            # atau tambah SHA commit untuk kembali ke versi lama
+```
+
+Urutannya: baca keadaan dengan token baca → buat rencana → tampilkan apa yang berubah, apa yang **tidak bisa dibatalkan** (hapus dan ganti), dan cara kembali → Anda menyetujui dengan passkey di **Connect** → runner membaca ulang dan hanya menerapkan bila rencananya masih persis sama → token ubah baru masuk untuk `terraform apply` → runner memeriksa lagi dengan token baca. Bila pemeriksaan gagal, runner menyebut commit sebelumnya; kembali ke sana adalah rencana baru yang Anda setujui lagi. Runner menolak bila kedua token sama.
+
+Yang ditolak sebelum token ada: provider di luar daftar `providers`, provider yang dibawa repositori sendiri, dan `provisioner`. Provider diunduh tanpa token; saat token ada, hanya `hosts` yang bisa dihubungi. Nilai yang ditandai *sensitive* tidak masuk ke rencana. Keluaran Terraform hanya ditulis di terminal runner, tidak dikirim ke server.
+
+Untuk penyedia lain, ganti nilainya, bukan kodenya:
+
+```json
+"infra": {
+  "dir": "infra", "environment": "staging",
+  "providers": ["registry.terraform.io/hashicorp/aws"],
+  "hosts": ["sts.amazonaws.com", "s3.ap-southeast-1.amazonaws.com"],
+  "read": { "AWS_ACCESS_KEY_ID": "XENON_AWS_READ_ID", "AWS_SECRET_ACCESS_KEY": "XENON_AWS_READ_KEY" },
+  "write": { "AWS_ACCESS_KEY_ID": "XENON_AWS_WRITE_ID", "AWS_SECRET_ACCESS_KEY": "XENON_AWS_WRITE_KEY" }
+}
+```
+
+State harus disimpan di backend jarak jauh yang host-nya ada di `hosts`, dan token baca perlu bisa membacanya. `"state": "runner"` menyimpan berkas state di komputer runner dan hanya untuk mencoba.
+
+**Batasnya:** kode Terraform yang sudah di-merge bisa membaca kedua token (ekspresi seperti `file()` berjalan di proses yang sama), jadi tinjau pull request infrastruktur seperti kode yang memegang kunci. Rencana memperlihatkan apa yang dilaporkan Terraform; provider bisa melakukan lebih dari itu. Siapa pun yang bisa memakai Docker di komputer runner dapat melihat token selama perintah berjalan. Hapus, rotasi rahasia, IAM dan DNS lewat jalur ini memakai gerbang yang sama (persetujuan passkey atas rencana persis), belum gerbang ketik-nama yang terpisah. Belum pernah dicoba terhadap akun Cloudflare sungguhan.
+
+**Yang diberikan sandbox:** setiap perintah berjalan di kontainer sekali pakai tanpa root, tanpa jaringan, tanpa kredensial, tanpa folder komputer Anda dan tanpa soket Docker, dengan batas CPU, memori, proses, disk dan waktu. Saat `install`, hanya registri yang terdaftar yang bisa dihubungi, dan hanya berkas paket (`manifests`) yang ada di sana. Tes selalu berjalan di sandbox baru. Pemindai memakai sandbox baru, dan jaringannya mati saat kode ada di dalamnya; npm audit hanya menerima dua berkas paket.
+
+**Yang tidak diberikan:** kontainer berbagi kernel dengan sistem yang menjalankan Docker, jadi lebih lemah daripada mesin virtual. Kode di repositori, termasuk rahasia yang ikut di-commit, terlihat di dalam sandbox. Penyamaran rahasia bekerja berdasarkan pola dan hanya mencegah ketidaksengajaan; model yang sengaja mencari rahasia di proyek `shareCode` bisa melewatinya. Server Xenon melihat nama berkas dalam sebuah push dan ringkasan yang ditulis model, tetapi bukan berkas kode atau keluaran tes. Kutipan kode sepanjang 20 karakter atau lebih dihapus dari ringkasan itu. Deskripsi pull request memuat keluaran tes. Perintah `scan` lama tetap menjalankan pemindai langsung di komputer Anda.
+
 ## Pengujian dan penerapan
 
 ```sh
@@ -189,13 +443,17 @@ JSDOM_PATH=jsdom npm test
 # Di terminal kedua saat npm run dev aktif
 npx playwright install chromium
 npm run e2e
+# Perlu Docker: pasangkan runner, perbaiki, uji, setujui dan push dengan proses sungguhan
+node tests/runner.live.ts
+# Opsional, berbayar: uji model sungguhan dengan kunci dari variabel lingkungan
+node tests/providers.live.ts
 wrangler deploy --dry-run
 ```
 
-Untuk penerapan terpisah, buat D1 dengan `wrangler d1 create xenon`, ganti `database_id` di wrangler.jsonc dengan ID hasilnya, dan buat bucket privat melalui `wrangler r2 bucket create xenon-reports`. Terapkan `wrangler d1 migrations apply DB --remote`, jalankan `npm run build` dan `wrangler deploy`. Atur rahasia menggunakan `wrangler secret put GEMINI_API_KEY`. Pastikan konfigurasi nama sumber daya, kuota, kunci dan izin sesuai akun. Periksa sesi baru, mode Gemini, alur persetujuan dan perbandingan pada URL publik sebelum menyerahkan.
+Untuk penerapan terpisah, buat D1 dengan `wrangler d1 create xenon`, ganti `database_id` di wrangler.jsonc dengan ID hasilnya, dan buat bucket privat melalui `wrangler r2 bucket create xenon-reports`. Terapkan `wrangler d1 migrations apply DB --remote`, jalankan `npm run build` dan `wrangler deploy`. Atur rahasia menggunakan `wrangler secret put GEMINI_API_KEY`, dan `XENON_SECRET`, `XENON_CHECKPOINT_KEY` serta `XENON_CHECKPOINT_TOKEN` sesuai fitur yang diaktifkan. Pastikan konfigurasi nama sumber daya, kuota, kunci dan izin sesuai akun. Periksa sesi baru, mode agen, alur persetujuan dan perbandingan pada URL publik sebelum menyerahkan.
 
 ## Teknologi dan atribusi
 
-React, React DOM, Hono, Zod, SDK MCP TypeScript, Vite, Phosphor Icons dan Vitest (MIT), Source Serif 4, Geist dan JetBrains Mono (OFL-1.1), TypeScript dan Playwright (Apache-2.0). Ketentuan penyedia berlaku untuk Cloudflare dan Gemini. Lisensi dependensi tetap milik masing-masing pemegang hak. Belum ada lisensi distribusi yang ditetapkan tim untuk kode proyek.
+React, React DOM, Hono, Zod, SDK MCP TypeScript, Vite, Phosphor Icons, SimpleWebAuthn dan Vitest (MIT), Source Serif 4, Geist dan JetBrains Mono (OFL-1.1), TypeScript dan Playwright (Apache-2.0). Ketentuan penyedia berlaku untuk Cloudflare dan penyedia model yang dipakai. Lisensi dependensi tetap milik masing-masing pemegang hak. Belum ada lisensi distribusi yang ditetapkan tim untuk kode proyek.
 
 Referensi desain teknis meliputi [GitHub SARIF](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/sarif-support), [DefectDojo](https://github.com/DefectDojo/django-DefectDojo) dan [Cloudflare Security Audit Skill](https://github.com/cloudflare/security-audit-skill). Data PasarKita sepenuhnya sintetis. Lihat [catatan kompetisi](docs/competition/README.md) untuk batas verifikasi dan penggunaan AI.

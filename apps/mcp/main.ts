@@ -6,6 +6,8 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { client } from "../../packages/shared/client.ts";
 import { compare, levels, parse } from "../../packages/reports/index.ts";
+import { codeTools, openSession, type Session } from "../../packages/runner/session.ts";
+import { projects, token, home } from "../../packages/runner/config.ts";
 import type { View } from "../../packages/shared/state.ts";
 const server = new McpServer({ name: "xenon", version: "1.1.0" });
 const result = (data: unknown) => ({
@@ -39,7 +41,7 @@ function read(name: string, description: string, select: (s: View) => unknown) {
   );
 }
 read("list_projects", "Show the current project, report and engine.", (s) => [
-  { name: s.project, report: s.report, demo: s.demo, ai: s.ai, findings: s.findings.length, followUp: !!s.after },
+  { name: s.project, report: s.report, demo: s.demo, ai: s.ai, engine: s.engine.name ?? "Local rules", findings: s.findings.length, followUp: !!s.after },
 ]);
 server.registerTool(
   "list_findings",
@@ -135,7 +137,7 @@ read(
 );
 read("compare_reports", "Compare baseline with the latest follow-up, including agent verdicts when present.", (s) =>
   s.after
-    ? { ...compare(s.findings, s.after), verification: s.verification ?? null }
+    ? { ...compare(s.findings, s.after), coverage: s.coverage ?? null, verification: s.verification ?? null }
     : "Upload a follow-up first",
 );
 server.registerTool(
@@ -186,6 +188,43 @@ server.registerTool(
     });
   },
 );
+// Code tools appear only for repositories whose owner set shareCode on this machine.
+const shared = Object.entries(projects()).filter(([, p]) => p.shareCode);
+if (shared.length) {
+  let session: Session | undefined;
+  const names = shared.map(([name]) => name) as [string, ...string[]];
+  server.registerTool(
+    "open_work",
+    {
+      description:
+        "Start or continue work on a xenon/* branch of a repository, in a disposable sandbox. Call it before the other code tools. Uncommitted edits of earlier work are dropped. " +
+        "Pushing is not possible here: a person proposes and approves it.",
+      inputSchema: { project: z.enum(names), branch: z.string().max(90) },
+      annotations: writes,
+    },
+    async ({ project, branch }) => {
+      await session?.close();
+      session = undefined;
+      session = await openSession(Object.fromEntries(shared)[project], { home, branch, token });
+      return result({ project, branch, base: session.base });
+    },
+  );
+  for (const t of codeTools)
+    server.registerTool(
+      t.name,
+      {
+        description: t.description,
+        inputSchema: z.fromJSONSchema({ ...t.parameters, additionalProperties: false } as never) as z.ZodObject,
+        annotations: ["list_files", "read_file", "search_code", "git_diff"].includes(t.name) ? readOnly : writes,
+      },
+      async (input: unknown) =>
+        result(session ? await session.call(t.name, input) : { error: "Call open_work first." }),
+    );
+  const stop = () => void (session?.close() ?? Promise.resolve()).finally(() => process.exit());
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  process.stdin.once("end", stop);
+}
 const resource = (
   name: string,
   description: string,

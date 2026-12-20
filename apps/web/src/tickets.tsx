@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import {
   ArrowCounterClockwise,
   ArrowRight,
@@ -15,6 +16,7 @@ import {
   type Sync,
 } from "./lib.ts";
 import { Level } from "./parts.tsx";
+import { useFlipList } from "./motion.ts";
 
 export function Tickets({
   state,
@@ -29,6 +31,11 @@ export function Tickets({
 }) {
   const open = state.tickets.filter((t) => !t.done),
     done = state.tickets.filter((t) => t.done);
+  const boardRef = useRef<HTMLDivElement>(null);
+  useFlipList(
+    boardRef,
+    state.tickets.map((t) => `${t.ticket}:${t.done ? 1 : 0}`).join(","),
+  );
 
   const renderCards = (rows: View["tickets"]) =>
     rows.map((t) => {
@@ -39,6 +46,7 @@ export function Tickets({
       return (
         <article
           key={t.ticket}
+          data-flip-id={t.ticket}
           className={"ticket" + (t.done ? " ticket-done" : " ticket-open")}
         >
           <div className="xe-ticket-top">
@@ -132,7 +140,7 @@ export function Tickets({
             </a>
           </div>
 
-          <div className="xe-kanban">
+          <div ref={boardRef} className="xe-kanban">
           <section className="xe-kanban-col" aria-label="Open tickets">
             <div className="xe-kanban-head">
               <h2>Open Remediation</h2>
