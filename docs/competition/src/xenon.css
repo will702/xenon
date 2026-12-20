@@ -1,0 +1,14 @@
+@import "../../../node_modules/@fontsource-variable/source-serif-4/opsz.css";
+@import "../../../node_modules/@fontsource-variable/geist/index.css";
+@import "../../../node_modules/@fontsource-variable/jetbrains-mono/index.css";
+:root { --paper:#ece9e0; --press:#111211; --plate:#191b19; --rule:#353833; --soft:#aeb0a7; --verdigris:#67c3ab; --rust:#f0886e; --ochre:#dcb45c;
+  --serif:"Source Serif 4 Variable",Georgia,serif; --sans:"Geist Variable",sans-serif; --mono:"JetBrains Mono Variable",monospace; }
+* { box-sizing:border-box; margin:0; padding:0; }
+body { background:var(--press); color:var(--paper); font-family:var(--sans); -webkit-print-color-adjust:exact; }
+h1,h2,h3 { font-family:var(--serif); font-weight:400; letter-spacing:-.015em; line-height:1.08; text-wrap:balance; }
+code { font-family:var(--mono); }
+svg.seal { display:block; overflow:visible; }
+.band { fill:none; stroke:var(--paper); stroke-width:1.6; }
+.seal-large .band { stroke-width:.32; }
+.bit { fill:#2c2f2a; }
+.ok .band { stroke:var(--verdigris); }

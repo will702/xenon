@@ -46,7 +46,7 @@ Empat baris terakhir adalah fitur opsional di balik `XENON_FEATURES`.
 
 ## Status dan celah yang diketahui
 
-Keenam tahap pengembangan sudah di-merge ke `main`. Rincian lengkap ada di [docs/architecture/status.md](docs/architecture/status.md). Ringkasnya:
+Keenam tahap pengembangan sudah di-merge ke `main`. Rincian lengkap ada di [docs/architecture/status.md](docs/architecture/status.md), dan pembagian tugas lanjutan di [docs/tasks](docs/tasks/README.md). Ringkasnya:
 
 **Belum diverifikasi dengan layanan sungguhan:**
 - Model sungguhan dari dua penyedia (perlu kunci API, berbayar). Yang lolos adalah model tiruan lewat keempat adapter.

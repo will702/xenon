@@ -1,0 +1,134 @@
+<!doctype html><html lang="id"><meta charset="utf-8"><title>Xenon, presentasi final (draf)</title>
+<link rel="stylesheet" href="xenon.css">
+<style>
+@page { size:1280px 720px; margin:0; }
+section { width:1280px; height:720px; position:relative; overflow:hidden; padding:64px 72px; break-after:page; background:var(--press); }
+section:last-of-type { break-after:auto; }
+.light { background:var(--paper); color:#111211; --soft:#4b4d47; --rule:#b9b6ac; --rust:#8e2f17; --ochre:#6d5108; }
+h1 { font-size:88px; } h2 { font-size:54px; max-width:1000px; }
+p,li,td,th,dd,dt { font-size:24px; line-height:1.45; } .soft { color:var(--soft); }
+footer { position:absolute; left:72px; right:72px; bottom:34px; display:flex; justify-content:space-between; font-size:16px; color:var(--soft); }
+ul { list-style:none; }
+.abs { position:absolute; }
+.rows { margin-top:40px; } .rows div { display:grid; grid-template-columns:520px 1fr 130px; align-items:center; padding:13px 0; border-top:1px solid var(--rule); font-size:24px; }
+.rows i { display:inline-block; width:40px; height:24px; background:currentColor; margin-right:7px; vertical-align:middle; } .rows b { font-weight:500; text-align:right; }
+.steps { margin-top:36px; width:420px; } .steps li { padding:16px 0; border-top:1px solid var(--rule); } .steps b { display:block; font:400 28px/1.25 var(--serif); }
+.shot { position:absolute; left:556px; right:0; top:168px; height:440px; overflow:hidden; border:1px solid var(--rule); border-right:0; } .shot img { width:1180px; margin:-62px 0 0 -118px; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:56px; margin-top:48px; } .pair h3 { font-size:30px; margin-bottom:18px; } .pair div { border-top:1px solid var(--rule); padding-top:22px; }
+.pair code { white-space:nowrap; font-size:22px; line-height:1.9; display:block; } .bar { background:#111211; color:transparent; }
+table { width:100%; border-collapse:collapse; margin-top:40px; } th,td { text-align:left; padding:15px 0; border-top:1px solid var(--rule); font-weight:400; } th { color:var(--soft); font-size:20px; } td+td,th+th { width:250px; }
+.chain { margin-top:40px; } .chain li { display:grid; grid-template-columns:72px 1fr auto; gap:26px; align-items:center; margin-bottom:14px; } .chain svg { width:72px; } .chain code { font-size:20px; color:var(--soft); }
+.arch { margin-top:64px; display:grid; grid-template-columns:250px 90px 330px 90px 1fr; align-items:center; } .box { border:1px solid var(--soft); padding:18px 22px; margin:9px 0; font-size:24px; } .box small { display:block; font-size:18px; color:var(--soft); margin-top:4px; } .arrow { height:1px; background:var(--soft); margin:0 12px; position:relative; } .arrow::after { content:""; position:absolute; right:0; top:-5px; border:5px solid transparent; border-left:9px solid var(--soft); border-right:0; }
+.flow { display:grid; grid-template-columns:repeat(3,1fr); gap:48px; margin-top:44px; } .flow b { display:block; font:400 76px/1 var(--serif); margin-bottom:12px; }
+dl { margin-top:40px; display:grid; grid-template-columns:270px 1fr; } dt,dd { padding:15px 0; border-top:1px solid var(--rule); } dt { color:var(--soft); }
+</style>
+
+<section>
+<div class="abs" style="width:760px;right:-130px;top:-20px">{{hero}}</div>
+<div class="abs" style="left:72px;top:60px;display:flex;gap:12px;align-items:center;font:400 34px var(--serif)"><img src="../../../apps/web/public/icon.svg" width="38" alt="">Xenon</div>
+<h1 class="abs" style="left:72px;top:250px;font-size:96px">Keputusan<br>sebelum rilis</h1>
+<p class="abs" style="left:72px;top:490px;width:560px;font:400 27px/1.45 var(--serif);color:var(--soft)">Pendamping tinjauan keamanan bagi tim pengembang kecil.</p>
+<footer><span>Tech League 2026, Software Development. Draf. Tim ______________</span></footer>
+</section>
+
+<section class="light">
+<h2>24 baris laporan, hanya 6 masalah</h2>
+<div class="rows">
+<div style="color:var(--rust)"><span>Data pelanggan di log pembayaran</span><span><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><b>8</b></div>
+<div><span>Pembaruan dependensi terlambat</span><span><i></i><i></i><i></i><i></i><i></i><i></i></span><b>6</b></div>
+<div><span>Data pesanan tanpa masa simpan</span><span><i></i><i></i><i></i><i></i></span><b>4</b></div>
+<div><span>Pemilik layanan belum dicatat</span><span><i></i><i></i><i></i></span><b>3</b></div>
+<div><span>Dokumentasi uji belum lengkap</span><span><i></i><i></i></span><b>2</b></div>
+<div><span>Konfigurasi cadangan perlu ditinjau</span><span><i></i></span><b>1</b></div>
+</div>
+<p class="soft" style="margin-top:22px">Jika semua baris disalin menjadi tugas, satu masalah bisa dikerjakan delapan kali.</p>
+<footer><span>Xenon. Data sintetis PasarKita.</span><span>2 / 9</span></footer>
+</section>
+
+<section>
+<h2>Demonstrasi: dari laporan ke tiket</h2>
+<ul class="steps">
+<li><b>Impor</b><span class="soft">24 entri, 6 temuan, dengan rujukan sumber.</span></li>
+<li><b>Analisis</b><span class="soft">Buka langkah agen dan hasil setiap alat.</span></li>
+<li><b>Putuskan</b><span class="soft">Sunting, setujui dua, tolak satu.</span></li>
+<li><b>Bandingkan</b><span class="soft">Muat laporan lanjutan, periksa log.</span></li>
+</ul>
+<div class="shot"><img src="review.png" alt=""></div>
+<footer><span>xenon.willson2016pos.workers.dev (tangkapan layar: mode aturan lokal)</span><span>3 / 9</span></footer>
+</section>
+
+<section class="light">
+<h2>Gemini tidak menerima jalur berkas asli</h2>
+<div class="pair">
+<div><h3>Yang Anda lihat</h3><code>XE-101</code><code>Customer data appears in payment logs</code><code>checkout/payment.ts:81</code></div>
+<div><h3>Yang diterima model</h3><code>XE-101</code><code>Customer data appears in payment logs</code><code><span class="bar">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span> file-01.ts:81</code></div>
+</div>
+<p class="soft" style="margin-top:44px;max-width:1040px">Alias dikembalikan menjadi jalur asli saat hasil ditampilkan. Judul dan nama aturan yang disamarkan tetap dikirim. Jalur dan rahasia di teks bebas dikenali dengan pola, jadi laporan tetap perlu dibersihkan.</p>
+<footer><span>Xenon</span><span>4 / 9</span></footer>
+</section>
+
+<section>
+<h2>Agen mengusulkan, manusia memutuskan</h2>
+<table>
+<tr><th>Tindakan</th><th>Web</th><th>CLI dan MCP</th></tr>
+<tr><td>Impor, analisis, bandingkan, periksa perbaikan</td><td>Ya</td><td>Ya</td></tr>
+<tr><td>Tanya jawab dengan agen</td><td>Ya</td><td class="soft">Tidak</td></tr>
+<tr><td>Setujui atau tolak usulan</td><td>Ya</td><td class="soft">Tidak</td></tr>
+<tr><td>Tutup tiket</td><td>Ya</td><td class="soft">Tidak</td></tr>
+</table>
+<p class="soft" style="margin-top:34px;max-width:1040px">Usulan untuk temuan yang belum diperiksa agen ditolak server. Dua persetujuan pada versi yang sama hanya menghasilkan satu perubahan.</p>
+<footer><span>Xenon</span><span>5 / 9</span></footer>
+</section>
+
+<section>
+<h2>Riwayat yang diubah akan terlihat</h2>
+<ul class="chain">
+<li>{{e2}}<p>XE-101 disetujui sebagai TK-1</p><code>{{h2}}</code></li>
+<li>{{e3}}<p>XE-102 ditolak</p><code>{{h3}}</code></li>
+<li>{{e4}}<p>XE-103 disetujui sebagai TK-2</p><code>{{h4}}</code></li>
+<li>{{e5}}<p>Laporan lanjutan dimuat</p><code>{{h5}}</code></li>
+</ul>
+<p class="soft" style="margin-top:22px;max-width:1080px">Setiap entri di-hash (SHA-256) bersama entri sebelumnya, lalu dihitung ulang di peramban. Ini bukan blockchain: pengelola server dapat menulis ulang log, dan tanda terima yang Anda simpan hanya mengungkap perubahan sampai entri itu.</p>
+<footer><span>Xenon. Segel digambar dari hash entri nyata.</span><span>6 / 9</span></footer>
+</section>
+
+<section class="light">
+<h2>Tiga antarmuka, satu API</h2>
+<div class="arch">
+<div><div class="box">Web<small>React, kuki HttpOnly</small></div><div class="box">CLI<small>kunci Bearer</small></div><div class="box">Server MCP<small>kunci Bearer</small></div></div>
+<div class="arrow"></div>
+<div class="box" style="padding:44px 24px">API Hono<small>Cloudflare Workers. Validasi, penyamaran, pengelompokan, segel.</small></div>
+<div class="arrow"></div>
+<div><div class="box">D1<small>keadaan, tiket, log tersegel</small></div><div class="box">R2<small>salinan laporan terstruktur</small></div><div class="box">Gemini<small>pemanggilan alat, maksimal 12 langkah dan 90 detik</small></div></div>
+</div>
+<footer><span>Xenon. API yang sama juga berjalan di server Node.js.</span><span>7 / 9</span></footer>
+</section>
+
+<section>
+<h2>Hasil uji pada satu contoh sintetis</h2>
+<div class="flow">
+<div><b>24 → 6</b><p class="soft">baris yang ditinjau, 75% lebih sedikit</p></div>
+<div><b>3 → 2</b><p class="soft">usulan menjadi tiket, satu ditolak</p></div>
+<div><b>4, 2, 1</b><p class="soft">bertahan, tidak terlihat dan baru pada laporan lanjutan</p></div>
+</div>
+<dl>
+<dt>Sudah diuji</dt><dd>29 uji otomatis dan alur lengkap di situs publik dengan mode aturan lokal.</dd>
+<dt>Belum diukur</dt><dd>Jawaban Gemini dengan kunci asli, waktu kerja tim nyata, biaya per tinjauan.</dd>
+<dt>Langkah berikutnya</dt><dd>Bandingkan median waktu tinjauan dengan dan tanpa Xenon pada tim nyata.</dd>
+</dl>
+<footer><span>Xenon</span><span>8 / 9</span></footer>
+</section>
+
+<section class="light">
+<h2>Perangkat dan penggunaan AI</h2>
+<dl>
+<dt>MIT</dt><dd>React, Hono, Zod, SDK MCP, Vite, Vitest, Phosphor Icons</dd>
+<dt>Apache-2.0</dt><dd>TypeScript, Playwright</dd>
+<dt>OFL-1.1</dt><dd>Source Serif 4, Geist, JetBrains Mono</dd>
+<dt>Layanan</dt><dd>Cloudflare dan Gemini, sesuai ketentuan penyedia</dd>
+<dt>Bantuan AI</dt><dd>OpenAI Codex dan Claude Code untuk rancangan, kode, pengujian dan draf materi</dd>
+<dt>Data</dt><dd>PasarKita sepenuhnya sintetis</dd>
+</dl>
+<footer><span>Xenon. Lengkapi kontribusi setiap anggota sebelum final.</span><span>9 / 9</span></footer>
+</section>
+</html>
