@@ -1,0 +1,173 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../xenon.css">
+<style>html,body{background:#000;overflow:hidden}canvas{display:block}</style>
+<canvas id="c" ></canvas>
+<script type="module">
+import { SHOTS, CUES, FPS } from "./shots.mjs";
+const params = new URLSearchParams(location.search), POST = params.has("post");
+const STORY = POST || params.has("story"); // Kedua format vertikal memakai rekaman Story.
+const W = STORY ? 1080 : 1920, H = POST ? 1350 : STORY ? 1920 : 1080, MID = H / 2, TAU = Math.PI * 2;
+Object.assign(document.getElementById("c"), { width: W, height: H });
+const C = { paper: "#ece9e0", press: "#111211", plate: "#1b1d1b", rule: "#353833", soft: "#aeb0a7", rust: "#f0886e", ochre: "#dcb45c" };
+const SERIF = '"Source Serif 4 Variable"', SANS = '"Geist Variable"', MONO = '"JetBrains Mono Variable"';
+const g = document.getElementById("c").getContext("2d");
+// Busur bersama: puncak di y=620, jari-jari 1500 (900 dan 1200 untuk story). Semua bahan memakai lingkaran ini.
+const R = STORY ? 1200 : 1500, APEX = POST ? 595 : STORY ? 900 : 620, CX = W / 2, CY = APEX + R, DEPTH = H - APEX + 60;
+const rows = (gap) => Math.ceil(DEPTH / gap);
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const span = (x, a, b) => clamp((x - a) / (b - a));
+const out = (x) => 1 - (1 - x) ** 4;
+const io = (x) => (x < .5 ? 8 * x ** 4 : 1 - (-2 * x + 2) ** 4 / 2);
+const mix = (a, b, t) => a + (b - a) * t;
+const rnd = (n) => { const s = Math.sin(n * 127.1 + 11.7) * 43758.5453; return s - Math.floor(s); };
+const smooth = (x, seed) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return mix(rnd(i + seed), rnd(i + 1 + seed), u); };
+
+const CAP = STORY ? "cap-story/" : "cap/";
+const info = await (await fetch(CAP + "info.json")).json();
+if (STORY) { const { hash, seal } = await (await fetch("cap/info.json")).json(); Object.assign(info, { hash, seal }); } // segel yang sama di kedua video
+const report = await (await fetch("/fixtures/before.json")).json();
+const results = report.runs[0].results;
+const hash = info.hash, bytes = Array.from({ length: 32 }, (_, i) => parseInt(hash.slice(i * 2, i * 2 + 2), 16));
+// Segel asli dari aplikasi, bukan gambar hiasan.
+const bands = [...new DOMParser().parseFromString(info.seal, "text/html").querySelectorAll(".band")].map((p) => new Path2D(p.getAttribute("d")));
+const EDGE = 98;
+const img = {};
+const load = async (n) => { const i = new Image(); i.src = CAP + n + ".png"; await i.decode(); img[n] = i; };
+const typed = info.tamper.map((_, i) => "tamper-" + String(i).padStart(2, "0"));
+await Promise.all(["privacy", "review", "review-hover", "tickets", "tamper-undone", ...typed].map(load));
+await Promise.all([`400 100px ${SERIF}`, `500 100px ${SERIF}`, `400 30px ${SANS}`, `500 30px ${SANS}`, `400 30px ${MONO}`, `600 30px ${MONO}`].map((f) => document.fonts.load(f, "Xenon 0")));
+
+const grain = document.createElement("canvas"); grain.width = grain.height = 512;
+{ const x = grain.getContext("2d"), d = x.createImageData(512, 512);
+  for (let i = 0; i < 512 * 512; i++) { const v = rnd(i * .731) * 255; d.data.set([v, v, v, 255], i * 4); }
+  x.putImageData(d, 0, 0); }
+
+const fill = (c) => { g.fillStyle = c; g.fillRect(0, 0, W, H); };
+const disc = (r = R) => { g.beginPath(); g.arc(CX, CY, r, 0, TAU); };
+const inside = (fn) => { g.save(); disc(); g.clip(); fn(); g.restore(); };
+const VIEW = STORY ? .72 : .74; // radian ke kiri dan kanan puncak yang terlihat
+function ring(text, r, font, rot, color, advance) {
+  g.font = font; g.textAlign = "center"; g.textBaseline = "alphabetic";
+  const step = (advance ?? g.measureText("0").width) / r;
+  const view = STORY ? (r > 600 ? Math.asin(W / 2 / r) + .12 : 1.75) : VIEW;
+  const first = Math.ceil((-view - rot) / step), last = Math.floor((view - rot) / step);
+  for (let i = first; i <= last; i++) {
+    const k = ((i % text.length) + text.length) % text.length;
+    if (text[k] === " ") continue;
+    g.save(); g.translate(CX, CY); g.rotate(i * step + rot);
+    g.fillStyle = typeof color === "function" ? color(k) : color;
+    g.fillText(text[k], 0, -r); g.restore();
+  }
+}
+function cell(r0, r1, a0, a1) { g.beginPath(); g.arc(CX, CY, r1, a0 - TAU / 4, a1 - TAU / 4); g.arc(CX, CY, r0, a1 - TAU / 4, a0 - TAU / 4, true); g.closePath(); g.fill(); }
+function seal(x, y, r, rot, color, width, alpha = 1, only) {
+  const s = r / EDGE;
+  bands.forEach((p, i) => {
+    if (only !== undefined && i > only) return;
+    g.save(); g.translate(x, y); g.scale(s, s); g.rotate(Array.isArray(rot) ? rot[i] : rot);
+    g.strokeStyle = color; g.globalAlpha = alpha; g.lineWidth = width / s; g.stroke(p); g.restore();
+  });
+}
+const rim = (color, a = 1, r = R, y = CY) => { if (a <= 0) return; g.beginPath(); g.arc(CX, y, r, 0, TAU); g.globalAlpha = a; g.strokeStyle = color; g.lineWidth = 3; g.stroke(); g.globalAlpha = 1; };
+const mark = (word, color) => (text) => { const hit = new Set(); let i = -1; while ((i = text.indexOf(word, i + 1)) >= 0) for (let j = 0; j < word.length; j++) hit.add(i + j); return hit; };
+const flat = results.map((r) => JSON.stringify(r)).join(",  ") + ",  ";
+const errors = mark("error")(flat), warns = mark("warning")(flat);
+const refs = results.map((r, i) => { const l = r.locations[0].physicalLocation; return `runs[0].results[${i}]  ${r.level.padEnd(8)} ${r.ruleId}  ${l.artifactLocation.uri}:${l.region?.startLine ?? ""}`; });
+const refLine = refs.map((x) => x + "     ").join(""), refErr = mark("error")(refLine);
+const ledger = info.tamper[0].hashes;
+
+// Tiap bahan: t = detik sejak potongan, T = detik film (gerak tidak berhenti di potongan).
+const spin = (T, v = .012) => T * v - .2;
+const M = {
+  sarif(t, T) { fill("#0b0c0b"); inside(() => { fill(C.plate);
+    for (let k = 0; k < rows(40); k++) { const off = k * 157;
+      ring(flat.slice(off) + flat.slice(0, off), R - 44 - k * 40, `400 29px ${MONO}`, spin(T, k % 2 ? .018 : .012), (i) => { const j = (i + off) % flat.length; return errors.has(j) ? C.rust : warns.has(j) ? C.ochre : k ? C.soft : C.paper; }); } }); },
+  log(t, T) { fill("#d8d4c8"); inside(() => { fill(C.paper);
+    for (let k = 0; k < rows(78); k++) { const off = k * 61; ring(refLine.slice(off) + refLine.slice(0, off), R - 78 - k * 78, `400 56px ${MONO}`, spin(T, .016), (i) => refErr.has((i + off) % refLine.length) ? "#a8321a" : C.press); } }); },
+  hash(t, T) { fill(C.press); inside(() => { fill("#000");
+    [[190, 0], [190, 23], [190, 41], [190, 9], [190, 31], [190, 52]].slice(0, rows(180)).forEach(([s, off], k) => ring(hash.slice(off) + hash.slice(0, off), R - 158 - k * 180, `400 ${s}px ${MONO}`, spin(T, .02), C.paper)); }); },
+  bits(t, T) { fill(C.paper); inside(() => { fill(C.press); g.fillStyle = C.paper; const a = .062;
+    for (let k = 0; k < rows(78) + 1; k++) for (let i = STORY ? -30 : -14; i < (STORY ? 31 : 16); i++) { const n = ((i % 16) + 16) % 16, b = bytes[(k * 2 + (n > 7 ? 1 : 0)) % 32];
+      if ((b >> (7 - (n % 8))) & 1) cell(R - (k + 1) * 78, R - k * 78, i * a + spin(T, .014), (i + 1) * a + .0006 + spin(T, .014)); } }); },
+  redact(t, T) { fill(C.press); inside(() => { fill(C.paper); const rot = spin(T, .016);
+    for (let k = 0; k < rows(92); k++) { const r = R - 40 - k * 92; let a = (STORY ? -1.8 : -1.1) - k * .13;
+      for (let n = 0; a < (STORY ? 1.8 : 1.1); n++) { const w = .1 + rnd(k * 31 + n) * .16; g.fillStyle = C.press; cell(r - 52, r, a + rot, a + w + rot);
+        const label = "file-0" + (1 + (n + k) % 6) + ".ts"; g.font = `400 44px ${MONO}`; g.textAlign = "center"; const st = g.measureText("0").width / r;
+        [...label].forEach((ch, j) => { g.save(); g.translate(CX, CY); g.rotate(a + w + .018 + (j + .5) * st + rot); g.fillText(ch, 0, -(r - 41)); g.restore(); });
+        a += w + .036 + label.length * st; } } }); },
+  contour(t, T) { fill("#000"); inside(() => { fill(C.press); g.strokeStyle = C.paper;
+    const K = STORY ? 86 : 62, V = STORY ? 1.7 : VIEW;
+    for (let k = 0; k < K; k++) { const base = R - 1.3 - k * 8.2 * (1 + k * .006); g.beginPath();
+      for (let x = -V; x <= V; x += .004) { const fall = clamp(k / 14); const n = smooth(x * 7 + T * .12 + k * .05, 5) + .5 * smooth(x * 17 + k * .09, 9); const r = base - fall * n * 58; const a = x - TAU / 4; g.lineTo(CX + r * Math.cos(a), CY + r * Math.sin(a)); }
+      g.lineWidth = mix(2.6, .8, clamp(k / 45)); g.globalAlpha = mix(1, .35, k / K); g.stroke(); } g.globalAlpha = 1; }); },
+  paper(t, T) { fill("#0b0c0b"); const edge = (amp, seed, lift) => { g.beginPath(); for (let x = -VIEW; x <= VIEW; x += .0012) { const r = R + lift + (smooth(x * 60 + T * .5, seed) - .5) * amp + (smooth(x * 320, seed + 3) - .5) * amp * .6; const a = x - TAU / 4; g.lineTo(CX + r * Math.cos(a), CY + r * Math.sin(a)); } g.lineTo(W + 99, H + 400); g.lineTo(-99, H + 400); g.closePath(); };
+    g.fillStyle = "#fbf9f2"; edge(12, 3, 1); g.fill(); g.save(); edge(16, 20, -15); g.fillStyle = "#d9d4c5"; g.fill(); g.clip();
+    for (let i = 0; i < (STORY ? 3200 : 2600); i++) { const x = rnd(i) * W, y = APEX - 20 + rnd(i + .5) * (H - APEX + 20), a = rnd(i + .2) * TAU, l = 5 + rnd(i + .9) * 26; g.strokeStyle = i % 2 ? "rgba(255,255,250,.2)" : "rgba(70,66,54,.07)"; g.lineWidth = .8 + rnd(i + .7); g.beginPath(); g.moveTo(x - T * 14 % 60, y); g.quadraticCurveTo(x + Math.cos(a) * l - T * 14 % 60, y + Math.sin(a) * l, x + Math.cos(a + .2) * l * 1.6 - T * 14 % 60, y + Math.sin(a + .2) * l * 1.6); g.stroke(); } g.restore(); },
+  stamp(t, T) { fill(C.paper); const rot = spin(T, .014); inside(() => {
+    g.strokeStyle = C.press; g.lineWidth = 34; disc(R - 17); g.stroke(); g.lineWidth = 8; disc(R - 58); g.stroke(); disc(R - 300); g.stroke();
+    ring("RELEASE REVIEW  *  XENON  *  ", R - 235, `500 ${STORY ? 104 : 158}px ${SERIF}`, -6.5 * (STORY ? 72 : 112) / (R - 235) + (t - .3) * .02, C.press, STORY ? 72 : 112);
+    if (STORY) { ring("XENON  *  ", R - 560, `500 250px ${SERIF}`, -2 * 180 / (R - 560) + (t - .3) * .02, C.press, 180); disc(R - 660); g.stroke(); }
+    g.fillStyle = C.paper; for (let i = 0; i < (STORY ? 6200 : 5200); i++) { const x = rnd(i + .3) * W, y = APEX - 20 + rnd(i + .8) * (H - APEX + 20), s = rnd(i + .1) ** 5 * 11 + .7; g.globalAlpha = .9; g.beginPath(); g.arc(x, y, s, 0, TAU); g.fill(); } g.globalAlpha = 1; }); },
+  ledger(t, T) { fill("#0b0c0b"); inside(() => { fill(C.plate); const rot = spin(T, .016);
+    for (let k = 0; k < rows(96); k++) { const r = R - k * 96; g.strokeStyle = C.rule; g.lineWidth = 2; disc(r - 96); g.stroke();
+      const line = info.tamper[0].hashes.map((h, i) => `${String(i + 1).padStart(2, "0")}   ${h}      `).join(""); const off = (k * 25) % line.length;
+      ring(line.slice(off) + line.slice(0, off), r - 64, `400 48px ${MONO}`, rot, k % 2 ? C.soft : C.paper); }
+    g.strokeStyle = C.paper; g.lineWidth = 3; disc(R - 1.5); g.stroke(); }); },
+  seal(t, T) { fill("#000"); seal(CX, CY, R, spin(T, .02), C.paper, 2.2); rim(C.paper); },
+  dial(t, T) { fill(C.paper); inside(() => { fill("#dcd8cb"); const rot = spin(T, .02); g.fillStyle = C.press;
+    for (const o of STORY ? [0, 300, 600] : [0]) for (let i = STORY ? -290 : -160; i < (STORY ? 290 : 200); i++) { const a = i * (STORY ? .0078 * R / (R - o) : .0065) + rot * (o ? -1 : 1), big = i % 10 === 0, mid = i % 5 === 0; cell(R - o - (big ? 120 : mid ? 84 : 50), R - o, a - (big ? .0011 : .0006), a + (big ? .0011 : .0006));
+      if (big) { const n = ((i / 10 + o / 30) % 32 + 32) % 32; g.save(); g.translate(CX, CY); g.rotate(a); g.font = `400 46px ${MONO}`; g.textAlign = "center"; g.fillText(hash.slice(n * 2, n * 2 + 2), 0, -(R - o - 178)); g.restore(); } }
+    g.strokeStyle = C.press; g.lineWidth = 2; for (const o of STORY ? [0, 300, 600] : [0]) { disc(R - o - 225); g.stroke(); disc(R - o - 1); g.stroke(); } }); },
+  weave(t, T) { fill(C.press); inside(() => { fill("#000"); g.strokeStyle = C.paper; g.lineWidth = 1.5; const rot = spin(T, .02);
+    for (const d of [-1, 1]) for (let i = STORY ? -190 : -130; i < (STORY ? 190 : 130); i++) { g.beginPath(); for (let r = R; r > R - (STORY ? DEPTH : 520); r -= 20) { const a = i * .0125 + rot + d * ((R - r) / 520) * .34 + Math.sin((R - r) / 60 + d) * .006 - TAU / 4; g.lineTo(CX + r * Math.cos(a), CY + r * Math.sin(a)); } g.globalAlpha = .8; g.stroke(); } g.globalAlpha = 1; g.lineWidth = 4; disc(R - 2); g.stroke(); }); },
+  sealInk(t, T) { fill(C.paper); seal(CX, CY, R, spin(T, .02), C.press, 2.4); rim(C.press); },
+};
+function arcText(text, color, a = 1) {
+  g.font = `400 ${STORY ? 138 : 148}px ${SERIF}`; g.textAlign = "center"; g.textBaseline = "alphabetic"; g.fillStyle = color; g.globalAlpha = a;
+  const r = R + 46, total = g.measureText(text).width; let x = -total / 2;
+  [...text].forEach((ch, i) => { const w = g.measureText(text.slice(0, i + 1)).width - g.measureText(text.slice(0, i)).width; g.save(); g.translate(CX, CY); g.rotate((x + w / 2) / r); g.fillText(ch, 0, -r); g.restore(); x += w; });
+  g.globalAlpha = 1;
+}
+// Kamera di atas gambar antarmuka. Story: 1600 px teratas, sisanya untuk kolom balasan Instagram.
+const UW = STORY ? 432 : 1440, UB = POST ? H - 100 : STORY ? 1600 : H, UH = UW * UB / W;
+function ui(name, x, y, z) { const i = img[name], k = i.width / UW, w = UW / z, h = UH / z; const sx = clamp(x - w / 2, 0, UW - w), sy = clamp(y - h / 2, 0, i.height / k - h); g.imageSmoothingQuality = "high"; g.drawImage(i, sx * k, sy * k, w * k, h * k, 0, 0, W, UB); return (px, py) => [(px - sx) / w * W, (py - sy) / h * UB]; }
+function path(keys, t) { let a = keys[0]; for (const b of keys.slice(1)) { if (t <= b[0]) { const e = io(span(t, a[0], b[0])); return [1, 2, 3].map((i) => mix(a[i], b[i], e)); } a = b; } return a.slice(1); }
+function cursor(x, y, press) { if (STORY) { g.beginPath(); g.arc(x, y, 46 - 12 * press, 0, TAU); g.fillStyle = press ? "rgba(174,176,167,.75)" : "rgba(174,176,167,.42)"; g.fill(); g.strokeStyle = C.press; g.lineWidth = 3; g.stroke(); return; } const s = 2.7 * (1 - .14 * press); g.save(); g.translate(x, y); g.scale(s, s); g.beginPath(); for (const [a, b] of [[0, 0], [0, 17], [4, 13.2], [6.8, 19.4], [9.6, 18.2], [6.9, 12.2], [12.2, 12.2]]) g.lineTo(a, b); g.closePath(); g.shadowColor = "rgba(0,0,0,.5)"; g.shadowBlur = 10; g.shadowOffsetY = 3; g.fillStyle = C.press; g.fill(); g.shadowColor = "transparent"; g.strokeStyle = C.paper; g.lineWidth = 1.3; g.lineJoin = "round"; g.stroke(); g.restore(); }
+function label() { if (STORY) { g.fillStyle = C.press; g.fillRect(0, UB, W, H - UB); g.font = `500 34px ${SANS}`; g.textAlign = "left"; g.textBaseline = "middle"; g.fillStyle = C.soft; g.fillText("Synthetic sample data", 50, UB + 46); return; } g.fillStyle = C.press; g.fillRect(0, H - 76, W, 76); g.font = `500 27px ${SANS}`; g.textAlign = "left"; g.textBaseline = "middle"; g.fillStyle = C.soft; g.fillText("Synthetic sample data", 77, H - 37); }
+const center = (r) => [r.x + r.width / 2, r.y + r.height / 2];
+
+const S = {
+  engrave(t) { fill("#000"); const p = out(span(t, .25, 2.7)) , a = mix(0, VIEW * 1.05, p);
+    g.save(); g.beginPath(); g.moveTo(CX, CY); g.arc(CX, CY, R + 60, -TAU / 4 - VIEW, -TAU / 4 - VIEW + a * 2); g.closePath(); g.clip(); seal(CX, CY, R, spin(t, .02), C.paper, 2.2, mix(.25, .9, span(t, .3, 2.6)), STORY ? 1 : 0); rim(C.paper); g.restore();
+    if (p > 0 && p < .995) { const x = -VIEW + a * 2 - TAU / 4, px = CX + R * Math.cos(x), py = CY + R * Math.sin(x), h = g.createRadialGradient(px, py, 0, px, py, 130); h.addColorStop(0, "rgba(255,252,240,.95)"); h.addColorStop(.06, "rgba(236,233,224,.5)"); h.addColorStop(1, "rgba(236,233,224,0)"); g.globalAlpha = 1 - span(p, .93, .995); g.fillStyle = h; g.fillRect(px - 130, py - 130, 260, 260); g.globalAlpha = 1; } },
+  pullback(t, T) { fill(C.press); const e = io(span(t, 0, 1.15)), r = Math.exp(mix(Math.log(R), Math.log(450), e)), y = MID + (CY - MID) * ((r - 450) / (R - 450));
+    const turn = 1 - out(span(t, 0, 1.6)), s = spin(T, .02); seal(CX, y, r, [.9, -1.3, 1.7, -2.1].map((d, i) => s * (1 - e) + (i ? d * turn * e : 0)), C.paper, mix(2.2, 1.15, e), .95); rim(C.paper, 1 - span(t, .1, .7), r, y);
+    const a = span(t, .85, 1.05); if (a) { g.font = `400 104px ${SERIF}`; g.textAlign = "center"; g.textBaseline = "middle"; const w = g.measureText("sealed.").width; const h = g.createRadialGradient(CX, MID, 0, CX, MID, 300); h.addColorStop(0, C.press); h.addColorStop(.62, C.press); h.addColorStop(1, "rgba(17,18,17,0)"); g.globalAlpha = a; g.fillStyle = h; g.save(); g.translate(CX, MID); g.scale(1, .55); g.translate(-CX, -MID); g.fillRect(CX - 300, MID - 300, 600, 600); g.restore(); g.fillStyle = C.paper; g.fillText("sealed.", CX, MID); g.globalAlpha = 1; } },
+  card(t, T, s) { fill(s.dark ? C.press : C.paper); g.fillStyle = s.dark ? C.paper : C.press; g.font = `400 ${STORY ? 138 : 124}px ${SERIF}`; g.letterSpacing = "-2px"; g.textAlign = "center"; g.textBaseline = "middle"; const lines = ((STORY && s.story) || s.text).split("\n"), e = out(span(t, 0, .5)), z = 1 + t * .012;
+    g.save(); g.translate(CX, MID); g.scale(z, z); g.globalAlpha = mix(.2, 1, e); lines.forEach((l, i) => g.fillText(l, 0, (i - (lines.length - 1) / 2) * (STORY ? 154 : 140) + (1 - e) * 26)); g.restore(); g.letterSpacing = "0px"; g.globalAlpha = 1; },
+  privacy(t) { const [fx, fy] = center(info.rects.file), m = info.rects.masked; ui("privacy", ...path(STORY ? [[0, 216, POST ? 270 : 330, 1], [.75, 216, POST ? 274 : 334, 1.02], [1.5, 192, fy + 20, 1.14], [2.2, 192, fy + 22, 1.16], [3.3, 218, m.y - (POST ? 70 : 10), 1.16], [4.6, 218, m.y - (POST ? 64 : 4), 1.19]] : [[0, 720, 405, 1], [.75, 720, 402, 1.03], [1.6, fx + 60, fy, 2.15], [2.3, fx + 70, fy, 2.2], [3.3, m.x + 95, m.y + 10, 2.05], [4.6, m.x + 98, m.y + 10, 2.15]], t)); label(); },
+  review(t) { const f = t * FPS, [bx, by] = center(info.rects.approve), hov = f > CUES.approve - 9; const at = ui(hov ? "review-hover" : "review", ...path(STORY ? [[0, 216, 400, 1], [1.5, 216, POST ? 620 : 560, 1.04], [2.1, 216, POST ? 622 : 562, 1.06]] : [[0, 720, 420, 1.1], [2.1, 720, 395, 1.28]], t)); const e = io(span(t, .25, 1.4)), [x, y] = at(mix(STORY ? 400 : 1180, bx + 20, e), mix(STORY ? 900 : 760, by + 6, e)); cursor(x, y, f >= CUES.approve && f < CUES.approve + 6 ? 1 : 0); label(); },
+  tickets(t) { ui("tickets", ...path(STORY ? [[0, 216, POST ? 330 : 390, 1], [2.4, 216, POST ? 340 : 400, 1.08]] : [[0, 720, 345, 1.17], [2.4, 720, 345, 1.28]], t)); label(); },
+  tamper(t) { const f = t * FPS, n = info.tamper.length - 1; const i = Math.round(span(f, CUES.typeFrom, CUES.typeTo) * n); const name = f >= CUES.undo + 3 ? "tamper-undone" : typed[i];
+    const shift = STORY && i && name !== "tamper-undone" ? info.tamper[i].y - info.tamper[0].y : 0;
+    const cam = path(STORY ? [[0, 216, 680, 1], [2.2, 216, 672, 1.06], [2.6, 216, 672, 1.06], [3.4, 216, POST ? 395 : 455, 1.02], [5.3, 216, POST ? 395 : 455, 1.04]] : [[0, 1010, 400, 1.5], [2.2, 1010, 390, 1.6], [2.75, 1010, 390, 1.6], [3.6, 720, 405, 1.02], [5.3, 720, 405, 1.06]], t); cam[1] += shift; const at = ui(name, ...cam); const [ux, uy] = center(info.rects.undo);
+    if (t > 3) { const e = io(span(t, 3.1, 4.2)), [x, y] = at(mix(STORY ? 400 : 760, ux + 12, e), mix(STORY ? 760 : 720, uy + 4, e)); g.globalAlpha = span(t, 3, 3.2); cursor(x, y, f >= CUES.undo && f < CUES.undo + 6 ? 1 : 0); g.globalAlpha = 1; } label(); },
+  logo(t) { fill(C.press); const e = io(span(t, 0, 1.3)), w = out(span(t, 1.5, 2.1)); g.font = `500 196px ${SERIF}`; g.letterSpacing = "-3px"; const tw = g.measureText("Xenon").width, mr = 108, gap = 62, all = mr * 2 + gap + tw, left = CX - all / 2;
+    const r = Math.exp(mix(Math.log(450), Math.log(mr), e)), x = mix(CX, left + mr, io(span(t, .75, 1.75)));
+    seal(x, MID, r, e * 1.6, C.paper, 1.15, .95 * (1 - span(t, .55, 1.15)));
+    const ma = span(t, .45, 1.1); if (ma) { g.strokeStyle = C.paper; g.globalAlpha = ma; const k = r / 14; for (const d of [0, 60, 120]) { g.save(); g.translate(x, MID); g.rotate(d * Math.PI / 180 + (1 - e) * -1.2); g.beginPath(); g.ellipse(0, 0, 14 * k, 5.5 * k, 0, 0, TAU); g.lineWidth = Math.max(1.5, 1.5 * k * e); g.stroke(); g.restore(); } g.globalAlpha = 1; }
+    if (w) { g.globalAlpha = w; g.fillStyle = C.paper; g.textAlign = "left"; g.textBaseline = "alphabetic"; g.fillText("Xenon", left + mr * 2 + gap + (1 - w) * 30, MID + 64); g.globalAlpha = 1; } g.letterSpacing = "0px"; },
+};
+window.draw = (f) => {
+  const s = SHOTS.findLast((x) => f >= x.start), t = (f - s.start) / FPS, T = f / FPS;
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
+  if (M[s.name]) { M[s.name](t, T); if (s.arc) arcText(s.arc, s.name === "weave" ? C.paper : C.press); }
+  else S[s.name](t, T, s);
+  g.globalAlpha = .045; g.globalCompositeOperation = "overlay"; const ox = Math.floor(rnd(f) * 512), oy = Math.floor(rnd(f + .5) * 512);
+  for (let x = -ox; x < W; x += 512) for (let y = -oy; y < H; y += 512) g.drawImage(grain, x, y);
+  g.globalAlpha = 1; g.globalCompositeOperation = "source-over";
+};
+window.ready = true;
+</script>
