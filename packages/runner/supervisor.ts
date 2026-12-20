@@ -450,7 +450,15 @@ export function supervisor(o: {
     async look(p: Project, where: NonNullable<Project["site"]>, outer?: AbortSignal): Promise<{ live?: string; results: Result[] }> {
       if (gate("check-site") !== "auto") throw Error("Checking a site is not allowed.");
       const { host, probes } = where;
-      const ask = async () => (await call("site", { host })).site as Site | null;
+      // Results so far ride along on the questions that are asked anyway, not one request each.
+      const partial: Result[] = [];
+      let sent = 0;
+      const ask = async () => {
+        const fresh = partial.length > sent ? partial.slice(0, 60) : undefined;
+        const out = (await call("site", fresh ? { host, progress: fresh } : { host })).site as Site | null;
+        if (fresh) sent = fresh.length;
+        return out;
+      };
       const site = await ask();
       if (!site) throw Error("Add " + host + " in Connect first.");
       if (!site.enabled) throw Error("Checks of " + host + " are turned off in Connect.");
@@ -465,8 +473,8 @@ export function supervisor(o: {
         if (!now?.enabled || now.token !== site.token) halt.abort();
         return !halt.signal.aborted;
       };
-      // Also while a slow page is still loading.
-      const timer = setInterval(still, Math.max(every, 100));
+      // Also while a slow page is still loading. Every five seconds, for the results so far.
+      const timer = setInterval(still, Math.max(Math.min(every, 5 * (o.door?.pause ?? 1000)), 100));
       try {
         const v = visitor(host, {
           ...o.door,
@@ -488,8 +496,11 @@ export function supervisor(o: {
           }
         };
         const live = await running();
-        const results = await inspect(v, o.door?.advisories, signal);
-        const add = (check: string, ok: boolean | null, detail: string) => void results.push({ check, ok, detail });
+        const results = await inspect(v, o.door?.advisories, signal, (r) => partial.push(r));
+        const add = (check: string, ok: boolean | null, detail: string) => {
+          results.push({ check, ok, detail });
+          partial.push({ check, ok, detail });
+        };
         if (!live) {
           add("Live commit", null, "The site does not say which commit it runs, so no fix can count as deployed.");
           for (const id of Object.keys(probes)) add("Fix " + id, null, "Not looked at, because the live commit is unknown.");
@@ -555,6 +566,8 @@ export function supervisor(o: {
         return { live: live?.commit, results };
       } finally {
         clearInterval(timer);
+        // The report clears them too; this is for a check that failed or was stopped.
+        if (partial.length) await call("site", { host, progress: null }).catch(() => {});
       }
     },
     /**
@@ -591,6 +604,28 @@ export function supervisor(o: {
         }
       }
     },
+    /**
+     * A check someone started from the web. The server names the host; only a project
+     * in projects.json with exactly that site can be checked, whatever the server says.
+     */
+    async checkNow(step: Step) {
+      const name = Object.keys(o.projects).find((n) => o.projects[n].site?.host === step.plan);
+      if (!name) throw Error("No project on this runner checks " + step.plan.slice(0, 253) + ".");
+      const stop = new AbortController();
+      // The lease is ten minutes; sixty slow pages can take longer. A refusal means it was called off.
+      const keep = setInterval(
+        () => void call("renew", { job: step.job, n: step.n }).then((r) => r.ok || stop.abort(), () => {}),
+        3 * 60000,
+      );
+      try {
+        const { results } = await this.check(name, stop.signal);
+        const wrong = results.filter((r) => r.ok === false).length,
+          open = results.filter((r) => r.ok === null).length;
+        return `Checked ${step.plan}: ${wrong} ${wrong === 1 ? "problem" : "problems"}, ${open} not known.`;
+      } finally {
+        clearInterval(keep);
+      }
+    },
     /** Take one step, if there is one. Returns false when there was nothing to do. */
     async once() {
       const { step } = (await call("claim", {})) as { step: Step | null };
@@ -598,6 +633,7 @@ export function supervisor(o: {
       let result: { ok: boolean; output: string };
       try {
         if (step.action === "change-infrastructure" && isInfra(step.plan)) result = { ok: true, output: await change(step) };
+        else if (step.action === "check-site") result = { ok: true, output: await this.checkNow(step) };
         else if (step.action !== "push" && step.action !== "open-pr") throw Error("This runner does not do that.");
         else result = { ok: true, output: await act(step) };
       } catch (e) {

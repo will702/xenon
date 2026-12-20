@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { approvalChallenge, approvalText, readApproval } from "../packages/jobs/approval.ts";
+import { claim, create, most, sweep } from "../packages/jobs/index.ts";
+import { allowed } from "../packages/policy/index.ts";
+import { limiter } from "../apps/server/bindings.ts";
 import type { Fix } from "../packages/agent/fix.ts";
 import { github, type Pull } from "../packages/runner/github.ts";
 import { pullText } from "../packages/runner/pull.ts";
@@ -950,4 +953,189 @@ it.skipIf(docker)("refuses unsafe configurations and shared tokens, and never re
   expect(t.ran.filter((c) => c.command === "terraform apply")).toHaveLength(1);
   expect((await t.s.jobs()).find((j) => j.id === second).steps[0].status).toBe("unknown");
   expect(t.s.logs.join()).toContain("Look at job");
+});
+
+/** B2: Probe now. A site that is proven, known to this runner and ready for a check from the web. */
+async function probing() {
+  const t = await inProduction(), r = t.boss();
+  expect((await t.add()).status).toBe(200);
+  t.runs(t.old, true);
+  await t.prove();
+  const now = (host = "shop.example.com") => t.s.web.go("jobs/check-now", { host });
+  const job = (id: string) => t.s.h.db.prepare("SELECT status FROM jobs WHERE id=?").get(id)!.status;
+  const step = (id: string) => t.s.h.db.prepare("SELECT status,output,attempts FROM steps WHERE job=?").get(id) as { status: string; output: string; attempts: number };
+  return { ...t, r, now, job, step };
+}
+it("starts a site check from the web on the runner that knows the site", async () => {
+  const t = await probing();
+  try {
+    // Nobody has asked about the site yet, so no runner is known for it.
+    const none = await t.now();
+    expect(none.status).toBe(409);
+    expect((await read(none)).error).toContain("No runner knows shop.example.com");
+    expect((await t.now("other.example.com")).status).toBe(400);
+    // patrol() and every check ask the server about the site, which names this runner.
+    await t.s.call("site", { host: "shop.example.com" });
+    expect((await t.row()).runner).toBe(t.s.me.id);
+    const first = await read(await t.now());
+    expect(first).toMatchObject({ status: "queued", again: false, runner: { id: t.s.me.id, name: "laptop", online: true } });
+    // A second click gets the same check back.
+    expect(await read(await t.now())).toMatchObject({ job: first.job, again: true });
+    const seen = t.site.seen.length;
+    expect(await t.r.once()).toBe(true);
+    expect(t.job(first.job)).toBe("done");
+    expect(t.step(first.job).output).toMatch(/^Checked shop\.example\.com: \d+ problems?, \d+ not known\.$/);
+    expect(t.site.seen.length).toBeGreaterThan(seen);
+    expect((await t.row()).checked).toBeTruthy();
+    // Done, so a new click starts a new check.
+    expect((await read(await t.now())).job).not.toBe(first.job);
+  } finally {
+    t.site.close();
+  }
+});
+it("lets only a signed-in person start a check, not a guest, a client key or a runner", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const ask = (headers: Record<string, string>) =>
+      t.s.h.app.request("http://localhost/api/jobs/check-now", {
+        method: "POST", body: JSON.stringify({ host: "shop.example.com" }), headers: { "content-type": "application/json", ...headers },
+      }, t.s.h.env);
+    expect((await ask({ authorization: "Bearer " + t.s.me.key })).status).toBe(401);
+    const { key } = await read(await t.s.web.go("key", { version: (await read(await t.s.web.go("state"))).version }));
+    expect((await ask({ authorization: "Bearer " + key })).status).toBe(401);
+    const guest = jar(t.s.h);
+    await guest.go("session", {});
+    expect((await guest.go("jobs/check-now", { host: "shop.example.com" })).status).toBe(401);
+    expect((await t.s.post("check-now", { host: "shop.example.com" }, t.s.me.key)).status).toBe(403);
+    for (const actor of ["owner", "client", "runner", "agent:triage", "agent:fix", "agent:code"] as const)
+      expect(allowed(actor, "check-now"), actor).toBe(false);
+    expect(allowed("account", "check-now")).toBe(true);
+    expect(t.s.h.db.prepare("SELECT count(*) n FROM jobs WHERE kind='check-site'").get()!.n).toBe(0);
+  } finally {
+    t.site.close();
+  }
+});
+it("checks only hosts in projects.json, whatever the server asks", async () => {
+  const t = await probing();
+  try {
+    const job = (await create(t.s.h.env.DB, t.s.me.space, {
+      kind: "check-site", repository: "", domain: "evil.example.com", environment: "production",
+      steps: [{ action: "check-site", plan: "evil.example.com" }], ms: 3600000, runner: t.s.me.id,
+    }))!;
+    const seen = t.site.seen.length;
+    expect(await t.r.once()).toBe(true);
+    expect(t.job(job)).toBe("failed");
+    expect(t.step(job).output).toBe("No project on this runner checks evil.example.com.");
+    expect(t.site.seen.length).toBe(seen);
+  } finally {
+    t.site.close();
+  }
+});
+it("tries a check again when the runner dies, then gives up after three tries", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const { job } = await read(await t.now());
+    const db = t.s.h.env.DB, space = t.s.me.space, lease = 10 * 60000;
+    let at = Date.now();
+    for (let i = 1; i <= most.tries; i++) {
+      // Taken, then nothing more: the runner was killed.
+      expect((await claim(db, space, t.s.me.id, lease, at))?.job).toBe(job);
+      expect(t.step(job).attempts).toBe(i);
+      at += lease + 1;
+    }
+    await sweep(db, space, at);
+    expect(t.job(job)).toBe("failed");
+    expect(t.step(job)).toMatchObject({ status: "failed", output: "No answer from the runner." });
+  } finally {
+    t.site.close();
+  }
+});
+it("does not let site checks hold up other jobs, and calls them off with Stop checks", async () => {
+  const t = await probing();
+  try {
+    const db = t.s.h.env.DB, space = t.s.me.space;
+    await t.s.call("site", { host: "shop.example.com" });
+    const { job } = await read(await t.now());
+    const other = () => create(db, space, { repository: "o/r", domain: "", environment: "", kind: "k", ms: 3600000, steps: [{ action: "test", plan: "1" }] });
+    for (let i = 0; i < most.jobs; i++) expect(await other()).toBeTruthy();
+    expect(await other()).toBeUndefined();
+    // Three open jobs do not stop a check from being started either.
+    expect(t.job(job)).toBe("queued");
+    expect((await t.s.web.go("jobs/switch-site", { host: "shop.example.com", on: false })).status).toBe(200);
+    expect(t.job(job)).toBe("cancelled");
+    expect((await read(await t.now())).error).toContain("turned off");
+  } finally {
+    t.site.close();
+  }
+});
+
+/** B3: results so far, while a check runs. */
+it("shows results while a check runs, without proof, log entry or a 429", async () => {
+  const t = await probing();
+  try {
+    // The budgets the server really uses, not the test harness's unlimited one.
+    Object.assign(t.s.h.env, { LIMIT: limiter(30, 60), RUNNER_LIMIT: limiter(300, 60) });
+    const progress = async () => (await read(await t.s.web.go("jobs/site-progress"))).sites[0].progress as { results: unknown[] } | null;
+    const seen: number[] = [], order: string[] = [];
+    let posts = 0;
+    const call: Call = async (step, body) => {
+      posts++;
+      const res = await t.s.post(step, body, t.s.me.key), out = await read(res);
+      if (!res.ok) throw Error(res.status + " " + out.error);
+      if (step === "site" && "progress" in body && body.progress) {
+        order.push("progress");
+        seen.push((await progress())?.results.length ?? 0);
+      }
+      if (step === "site-report") order.push("report");
+      return out;
+    };
+    // A site that answers slowly enough for a few rounds of results so far.
+    const r = supervisor({ me: t.s.me, call, home: t.s.home, projects: t.s.projects, hub: t.g.api, door: { ...t.site.door, pause: 40 }, log: () => {} });
+    const events = () => t.s.h.db.prepare("SELECT event FROM history ORDER BY rowid").all().map((e) => String(e.event).split(" · ")[0]);
+    const before = events().length;
+    const { results } = await r.check("shop");
+    // Results were visible on the web before the check was over.
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]).toBeGreaterThan(0);
+    expect(seen[0]).toBeLessThan(results.length);
+    expect(order.indexOf("progress")).toBeLessThan(order.indexOf("report"));
+    // Not one request per result.
+    expect(seen.length).toBeLessThan(results.length / 2);
+    expect(posts).toBeLessThan(300);
+    expect(await progress()).toBeNull();
+    // Only the final report reaches the ledger, and nothing moved a fix on.
+    expect(events().slice(before)).toEqual(["Site ownership proven by file", "Site checked"]);
+    expect(t.s.h.db.prepare("SELECT count(*) n FROM proofs WHERE state IN ('deployed','production-verified')").get()!.n).toBe(0);
+  } finally {
+    t.site.close();
+  }
+});
+it("keeps results so far only while the proof holds, and clears them when stopped or old", async () => {
+  const t = await probing();
+  try {
+    const db = t.s.h.db;
+    const progress = async () => (await read(await t.s.web.go("jobs/site-progress"))).sites[0].progress;
+    const some = [{ check: "Certificate", ok: true, detail: "Trusted." }];
+    await t.s.call("site", { host: "shop.example.com", progress: some });
+    // probing() proved the site in the page, but no check has told the server yet.
+    expect(await progress()).toBeNull();
+    await t.r.check("shop");
+    await t.s.call("site", { host: "shop.example.com", progress: some });
+    expect(await progress()).toMatchObject({ results: some });
+    // A killed runner leaves them behind; after a minute they are not shown.
+    db.prepare("UPDATE sites SET progress=? WHERE host=?").run(JSON.stringify({ at: Date.now() - 61000, results: some }), "shop.example.com");
+    expect(await progress()).toBeNull();
+    await t.s.call("site", { host: "shop.example.com", progress: some });
+    expect((await t.s.web.go("jobs/switch-site", { host: "shop.example.com", on: false })).status).toBe(200);
+    expect(db.prepare("SELECT progress FROM sites").get()!.progress).toBeNull();
+    // Reading results so far writes nothing, unlike the full list.
+    const changes = () => db.prepare("SELECT total_changes() n").get()!.n;
+    const n = changes();
+    await t.s.web.go("jobs/site-progress");
+    expect(changes()).toBe(n);
+  } finally {
+    t.site.close();
+  }
 });

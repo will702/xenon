@@ -13,6 +13,9 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | 4 | Fix loop: reproduce, patch, test, scan, pull request | `jobs` | Merged, deployed |
 | 5 | Production site checks; the states deployed and production-verified | `sites` | Merged, deployed |
 | 6 | Terraform changes from merged code, Cloudflare by default | `infra` | Merged, deployed |
+| B1 | CI on pull requests and `main`: build and the full suite on Node 24; fails when Docker is missing instead of skipping the sandbox tests | none | On branch, not yet run on GitHub |
+| B2 | *Probe now*: a check started from the web goes to the runner that knows the site (`sites.runner`, migration 0011), one open check per site, outside the three-job limit, cancelled by *Stop checks* | `sites` | On branch |
+| B3 | Results so far: the runner sends them with its regular `site` call every five seconds, kept in `sites.progress` (migration 0012) only while the proof holds; `GET /api/jobs/site-progress` reads without writing | `sites` | On branch |
 
 **Checks at this commit:** `npm test` 178 passed and 1 skipped (jsdom is optional); `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server, on local Workers and against the deployed instance.
 
@@ -29,6 +32,9 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | No key or credential appears in logs, the ledger, the sandbox or model requests | Passes with synthetic keys. Exception by design: the Terraform sandbox holds a cloud token, and whoever controls Docker on that machine can read it while a command runs |
 
 ## Not verified
+
+- **CI on GitHub.** The workflow and its Docker check ran here by hand, step by step, but never on GitHub Actions.
+- **Probe now against a real site.** As with every site check: a local fake HTTPS site in tests, and in `tests/runner.live.ts` a real runner that refuses a host missing from its projects.json.
 
 - **Real models.** `tests/providers.live.ts` exists and reports per model, but it was never run: it needs keys and costs money.
 - **A real GitHub pull request** opened by the runner. The GitHub calls are tested against a fake.

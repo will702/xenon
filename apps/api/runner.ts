@@ -214,10 +214,22 @@ runner.post("/:step", async (c) => {
     return c.json({ fixes: results });
   }
   if (step === "site") {
-    const { host } = hosted.parse(body);
+    const { host, progress } = hosted.extend({ progress: report.shape.results.nullable().optional() }).parse(body);
     const site = sitesOn(c.env)
       ? await db.prepare("SELECT token,enabled,checked FROM sites WHERE space=? AND host=?").bind(me.space, host).first()
       : null;
+    // A runner asks only about the sites in its projects.json, so this is the
+    // runner that a check started from the web should go to.
+    if (site)
+      await db.prepare("UPDATE sites SET runner=? WHERE space=? AND host=? AND runner IS NOT ?").bind(me.id, me.space, host, me.id).run();
+    // Results so far, only while the proof holds. They prove nothing: no proof, no log entry.
+    if (site && progress === null)
+      await db.prepare("UPDATE sites SET progress=NULL WHERE space=? AND host=?").bind(me.space, host).run();
+    else if (site && progress && (await checkable(host)))
+      await db
+        .prepare("UPDATE sites SET progress=? WHERE space=? AND host=? AND enabled=1")
+        .bind(JSON.stringify({ at: now, results: progress }), me.space, host)
+        .run();
     return c.json({ site });
   }
   if (step === "site-proof") {
@@ -243,7 +255,7 @@ runner.post("/:step", async (c) => {
     await log(
       ["Site checked", r.host, r.live ? "commit " + r.live : "commit unknown", wrong + (wrong === 1 ? " problem" : " problems")].join(" · "),
       await sha256(JSON.stringify([r.host, now, r.live ?? null, results])),
-      [db.prepare("UPDATE sites SET checked=?,live=?,results=? WHERE space=? AND host=?").bind(now, r.live ?? null, results, me.space, r.host)],
+      [db.prepare("UPDATE sites SET checked=?,live=?,results=?,progress=NULL WHERE space=? AND host=?").bind(now, r.live ?? null, results, me.space, r.host)],
     );
     return c.json({ ok: true });
   }
