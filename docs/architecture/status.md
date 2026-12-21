@@ -17,6 +17,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | B2 | *Probe now*: a check started from the web goes to the runner that knows the site (`sites.runner`, migration 0011), one open check per site, outside the three-job limit, cancelled by *Stop checks* | `sites` | On branch |
 | B3 | Results so far: the runner sends them with its regular `site` call every five seconds, kept in `sites.progress` (migration 0012) only while the proof holds; `GET /api/jobs/site-progress` reads without writing | `sites` | On branch |
 | B7 | Real reports: one `normalize()` before `parse` in web, CLI and MCP and on the server; most severe 200 results and 8 runs kept, the rest counted by reason and shown; a run that lost results proves no coverage; keys of reports that already fitted are unchanged. Samples from CodeQL, Trivy, Semgrep and a hand-written ZAP one in `fixtures/samples` | none | On branch |
+| A1 | Connector contract in `packages/connectors`: types, event schema that refuses any field outside the contract, one HTTPS caller (timeout, size cap, no redirects, `Retry-After`, errors without address, token or answer), a fake service and one contract test run for every registered connector | none | On branch |
 
 **Checks at this commit:** `npm test` 178 passed and 1 skipped (jsdom is optional); `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server, on local Workers and against the deployed instance.
 
