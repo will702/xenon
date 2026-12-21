@@ -3,6 +3,7 @@ import type { Run, Draft } from "../agent/index.ts";
 import type { Verification } from "../agent/verify.ts";
 import type { Message } from "../agent/ask.ts";
 import type { Coverage } from "../reports/coverage.ts";
+import type { Dropped } from "../reports/normalize.ts";
 import type { Connection, Probe } from "../providers/index.ts";
 export type Decision = Draft & {
   status: "approved" | "rejected";
@@ -17,6 +18,9 @@ export type State = {
   decisions: Decision[];
   rejections?: (Decision & { rule: string; title: string; report: string })[];
   after?: Finding[];
+  /** Results of the active report and of the follow-up that could not be imported, and why. */
+  dropped?: Dropped;
+  afterDropped?: Dropped;
   /** For each finding missing from `after`: whether that scan looked for it. */
   coverage?: Record<string, Coverage>;
   /** The chosen model. Never holds the key. */

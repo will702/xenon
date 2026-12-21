@@ -6,6 +6,7 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { client } from "../../packages/shared/client.ts";
 import { compare, levels, parse } from "../../packages/reports/index.ts";
+import { describe, normalize } from "../../packages/reports/normalize.ts";
 import { codeTools, openSession, type Session } from "../../packages/runner/session.ts";
 import { projects, token, home } from "../../packages/runner/config.ts";
 import type { View } from "../../packages/shared/state.ts";
@@ -174,17 +175,20 @@ server.registerTool(
     annotations: writes,
   },
   async ({ path, mode }) => {
-    const report: unknown = JSON.parse(readFileSync(resolve(path), "utf8"));
+    const { report, dropped } = normalize(JSON.parse(readFileSync(resolve(path), "utf8")));
     const parsed = await parse(report);
     const s = await client().change(
       mode === "follow_up" ? "compare" : "import",
-      { report },
+      { report, dropped },
     );
+    const left = (mode === "follow_up" ? s.afterDropped : s.dropped) ?? [];
     return result({
       mode,
       findings: parsed.length,
       report: s.report,
       missing: mode === "follow_up" ? compare(s.findings, parsed).missing.length : undefined,
+      // Left out are not fixed: they were never looked at.
+      left_out: left.length ? describe(left) : undefined,
     });
   },
 );

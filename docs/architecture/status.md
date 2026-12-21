@@ -16,6 +16,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | B1 | CI on pull requests and `main`: build and the full suite on Node 24; fails when Docker is missing instead of skipping the sandbox tests | none | On branch, not yet run on GitHub |
 | B2 | *Probe now*: a check started from the web goes to the runner that knows the site (`sites.runner`, migration 0011), one open check per site, outside the three-job limit, cancelled by *Stop checks* | `sites` | On branch |
 | B3 | Results so far: the runner sends them with its regular `site` call every five seconds, kept in `sites.progress` (migration 0012) only while the proof holds; `GET /api/jobs/site-progress` reads without writing | `sites` | On branch |
+| B7 | Real reports: one `normalize()` before `parse` in web, CLI and MCP and on the server; most severe 200 results and 8 runs kept, the rest counted by reason and shown; a run that lost results proves no coverage; keys of reports that already fitted are unchanged. Samples from CodeQL, Trivy, Semgrep and a hand-written ZAP one in `fixtures/samples` | none | On branch |
 
 **Checks at this commit:** `npm test` 178 passed and 1 skipped (jsdom is optional); `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server, on local Workers and against the deployed instance.
 
@@ -33,6 +34,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 
 ## Not verified
 
+- **Large real reports.** The samples are the tools' own small test outputs. A CodeQL or Trivy report from a large public project, several megabytes, was not imported. ZAP's sample is hand-written in the shape of its template, not a real scan.
 - **CI on GitHub.** The workflow and its Docker check ran here by hand, step by step, but never on GitHub Actions.
 - **Probe now against a real site.** As with every site check: a local fake HTTPS site in tests, and in `tests/runner.live.ts` a real runner that refuses a host missing from its projects.json.
 

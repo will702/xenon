@@ -2,6 +2,7 @@
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { client, config } from "../../packages/shared/client.ts";
 import { compare, parse } from "../../packages/reports/index.ts";
+import { describe, normalize } from "../../packages/reports/normalize.ts";
 import {
   scan,
   scanners,
@@ -35,10 +36,18 @@ async function main() {
     return { project };
   }
   if (cmd === "compare" && args.length === 2)
-    return compare(await parse(file(args[0])), await parse(file(args[1])));
-  if (cmd === "import")
-    return (await client().change("import", { report: file(args[0]) }))
-      .findings;
+    return compare(await parse(normalize(file(args[0])).report), await parse(normalize(file(args[1])).report));
+  if (cmd === "import") {
+    // Normalized here, so a real report larger than the server's 1 MB limit still fits.
+    const { report, dropped } = normalize(file(args[0]));
+    const followUp = args.includes("--follow-up");
+    const s = await client().change(followUp ? "compare" : "import", { report, dropped });
+    const left = (followUp ? s.afterDropped : s.dropped) ?? [];
+    if (left.length) process.stderr.write("Left out: " + describe(left) + "\n");
+    if (!followUp) return { findings: s.findings.length, left: left.length ? describe(left) : undefined };
+    const c = compare(s.findings, s.after ?? []);
+    return { persistent: c.persistent.length, missing: c.missing.length, added: c.added.length, left: left.length ? describe(left) : undefined };
+  }
   if (cmd === "analyze") {
     const max = value("--max");
     return (
@@ -94,7 +103,7 @@ async function main() {
   if (cmd === "findings" || cmd === "tickets")
     return (await client().state())[cmd];
   throw Error(
-    "xenon login | import file | analyze [goal] [--max n] | verify | scan [--target dir] [--import|--follow-up] [semgrep|trivy|npm-audit…] | findings | tickets | compare before after | runner",
+    "xenon login | import file [--follow-up] | analyze [goal] [--max n] | verify | scan [--target dir] [--import|--follow-up] [semgrep|trivy|npm-audit…] | findings | tickets | compare before after | runner",
   );
 }
 main()

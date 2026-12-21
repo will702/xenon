@@ -7,6 +7,7 @@ import before from "../../fixtures/before.json" with { type: "json" };
 import after from "../../fixtures/after.json" with { type: "json" };
 import { align, parse, compare, redact } from "../../packages/reports/index.ts";
 import { coverage } from "../../packages/reports/coverage.ts";
+import { describe, dropped as droppedList, merge, normalize } from "../../packages/reports/normalize.ts";
 import { missing, probe, ProviderError } from "../../packages/providers/index.ts";
 import { analyze } from "../../packages/agent/index.ts";
 import { verifyFixes } from "../../packages/agent/verify.ts";
@@ -230,11 +231,19 @@ app.all("/api/:action", async (c) => {
   } else if (action === "import" || action === "compare") {
     const demo = body.demo === true;
     const raw = demo ? (action === "import" ? before : after) : body.report;
-    const findings = await parse(raw).catch(() => {
-      throw bad(
-        "Use a SARIF 2.1.0 report with at most 8 runs and 200 results.",
-      );
+    // Clients normalize big files before sending; what they left out is only shown, never trusted further.
+    const told = droppedList.catch([]).parse(body.dropped ?? []);
+    let normal: ReturnType<typeof normalize>;
+    try {
+      normal = normalize(raw);
+    } catch (e) {
+      throw bad(e instanceof z.ZodError ? e.issues[0].message : (e as Error).message);
+    }
+    const findings = await parse(normal.report).catch(() => {
+      throw bad("This report could not be read after normalizing it. Use a SARIF 2.1.0 report.");
     });
+    const left = merge(told, normal.dropped),
+      lost = left.reduce((n, d) => n + d.count, 0);
     const report = crypto.randomUUID();
     const copy = JSON.stringify(findings);
     evidence = await digest(copy);
@@ -249,15 +258,22 @@ app.all("/api/:action", async (c) => {
       delete data.verification;
       data.decisions = [];
       data.chat = [];
-      event = "Report imported · " + findings.length + " findings · " + report;
+      if (left.length) data.dropped = left;
+      else delete data.dropped;
+      delete data.afterDropped;
+      event = "Report imported · " + findings.length + " findings · " + (lost ? lost + " left out · " : "") + report;
     } else {
       data.after = align(data.findings, findings);
-      data.coverage = coverage(raw, compare(data.findings, findings).missing);
+      // The normalized report: a run that lost results there proves no coverage.
+      data.coverage = coverage(normal.report, compare(data.findings, findings).missing);
       delete data.verification;
+      if (left.length) data.afterDropped = left;
+      else delete data.afterDropped;
       event =
         "Follow-up loaded · " +
         compare(data.findings, findings).missing.length +
         " not seen · " +
+        (lost ? lost + " left out · " : "") +
         report;
     }
   } else if (action === "analyze") {
