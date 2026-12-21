@@ -1,5 +1,7 @@
 import { join } from "node:path";
 import { z } from "zod";
+import { at, mostProbes, probe, probeId } from "./probe.ts";
+export { mostProbes, probe, probeId };
 import { isHost } from "../providers/address.ts";
 import type { Tool } from "../providers/types.ts";
 import { codeTool } from "../policy/index.ts";
@@ -10,7 +12,6 @@ import { openRepo, type Token, type Work } from "./git.ts";
 import { infra } from "./infra.ts";
 import { openSandbox, type Result, type Sandbox } from "./sandbox.ts";
 import { scanWork } from "./scan.ts";
-const at = z.string().regex(/^\/(?!\/)[\x21-\x7e]{0,500}$/);
 /** Set by the person who runs the runner, never read from the repository. */
 export const project = z.strictObject({
   /** A full folder path or an https address. */
@@ -57,9 +58,7 @@ export const project = z.strictObject({
     /** Where the site says which commit it runs: {"commit": "…", "digest": "sha256:…"} */
     release: at.default("/.well-known/xenon-release.json"),
     /** For a finding, a page and what it must answer once the problem is gone. */
-    probes: z.record(z.string().min(1).max(50), z.strictObject({
-      path: at, status: z.number().int().optional(), absent: z.string().min(1).optional(), present: z.string().min(1).optional(),
-    }).refine((p) => p.status || p.absent || p.present, "Say what the page must answer")).refine((all) => Object.keys(all).length <= 20, "At most 20 probes").default({}),
+    probes: z.record(probeId, probe).refine((all) => Object.keys(all).length <= mostProbes, "At most 20 probes").default({}),
   }).optional(),
 });
 export type Project = z.infer<typeof project>;

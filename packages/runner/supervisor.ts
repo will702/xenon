@@ -13,6 +13,7 @@ import { isTest } from "./guard.ts";
 import { pullText, type Record } from "./pull.ts";
 import { openRepo, remote, type Repo, type Token } from "./git.ts";
 import type { Project } from "./session.ts";
+import { mostProbes, probe, probeId } from "./probe.ts";
 import { access, infraPlan, isInfra, planning, readInfra, type Target } from "./infra.ts";
 import { busy, type openSandbox } from "./sandbox.ts";
 import { inspect, owned, Stopped, visitor, type Answer, type Door, type Result } from "./site.ts";
@@ -144,6 +145,16 @@ export function supervisor(o: {
   const markerOf = async (plan: { ticket: string; tracker: string }) => "xenon-" + (await sha256([me.space, plan.ticket, plan.tracker].join(":"))).slice(0, 24);
   const patrolled = new Map<string, number>(),
     hurried = new Set<string>();
+  /** Probes set from the web, kept here after a passkey approved each one. Not in `probes`, which holds commits. */
+  const probeFile = async (host: string) => join(home, "site-probes", (await sha256(host)).slice(0, 32) + ".json");
+  const stored = async (host: string): Promise<{ [id: string]: z.infer<typeof probe> }> => {
+    const f = await probeFile(host);
+    if (!existsSync(f)) return {};
+    const parsed = z.record(probeId, probe).safeParse(JSON.parse(readFileSync(f, "utf8")));
+    return parsed.success ? parsed.data : {};
+  };
+  /** projects.json wins when both name the same finding. */
+  const withProbes = async (site: NonNullable<Project["site"]>) => ({ ...site, probes: { ...(await stored(site.host)), ...site.probes } });
   /** Where this machine keeps the commit at which a probe last showed its problem. */
   const seenAt = async (site: NonNullable<Project["site"]>, id: string) =>
     join(home, "probes", await sha256(JSON.stringify([site.host, id, site.probes[id]])));
@@ -475,7 +486,8 @@ export function supervisor(o: {
     async check(name: string, outer?: AbortSignal): Promise<{ live?: string; results: Result[] }> {
       const p = Object.hasOwn(o.projects, name) ? o.projects[name] : undefined;
       if (!p?.site) throw Error("That project has no site configured on this runner.");
-      return alone(p.site.host, () => this.look(p, p.site!, outer));
+      const site = await withProbes(p.site);
+      return alone(site.host, () => this.look(p, site, outer));
     },
     async look(p: Project, where: NonNullable<Project["site"]>, outer?: AbortSignal): Promise<{ live?: string; results: Result[] }> {
       if (gate("check-site") !== "auto") throw Error("Checking a site is not allowed.");
@@ -610,14 +622,15 @@ export function supervisor(o: {
         try {
           const { site } = (await call("site", { host: p.site.host })) as { site: Site | null };
           if (!site?.enabled) continue;
+          const all = await withProbes(p.site);
           const ours = (f: { repository: string }) => !!p.remote && f.repository === remote(p.remote);
           const open = ((await call("open-fixes", {})).fixes as { id: string; finding: string; repository: string }[]).filter(ours),
             landed = ((await call("landed", {})).fixes as Landed[]).filter(ours);
           let coming = landed.some((f) => !f.deployed),
             hurry = false;
           for (const f of [...open, ...landed]) {
-            if (!Object.hasOwn(p.site.probes, f.finding)) continue;
-            const seen = existsSync(await seenAt(p.site, f.finding)),
+            if (!Object.hasOwn(all.probes, f.finding)) continue;
+            const seen = existsSync(await seenAt(all, f.finding)),
               deployed = "deployed" in f && !!f.deployed;
             // Live without ever having been seen broken: looking again cannot change that.
             if (deployed && !seen) continue;
@@ -666,6 +679,36 @@ export function supervisor(o: {
       );
       await call("trackers", { trackers });
     },
+    /**
+     * A probe someone wrote on the web. It is kept only with a passkey signature over this
+     * exact plan, checked here, and only for a host in this runner's projects.json.
+     */
+    async setProbe(step: Step) {
+      const plan = z.strictObject({ host: z.string(), finding: probeId, probe: probe.nullable() }).parse(JSON.parse(step.plan));
+      const p = Object.values(o.projects).find((x) => x.site?.host === plan.host);
+      if (!p?.site) throw Error("No project on this runner checks " + plan.host.slice(0, 253) + ".");
+      const live = { repository: "", domain: plan.host, environment: "production", base: none, target: none };
+      const { approval } = await call("approval", step);
+      const a =
+        approval &&
+        (await approved(me, approval, {
+          user: me.user, space: me.space, job: step.job, step: step.n, action: "set-probe", ...live, plan: await sha256(step.plan),
+        }).catch(() => undefined));
+      if (!a) throw Error("There is no valid approval for this exact probe.");
+      const kept = await stored(plan.host);
+      if (plan.probe) kept[plan.finding] = plan.probe;
+      else delete kept[plan.finding];
+      const names = new Set([...Object.keys(kept), ...Object.keys(p.site.probes)]);
+      if (names.size > mostProbes) throw Error("A site can have " + mostProbes + " probes, from projects.json and the web together.");
+      if (!(await call("authorize", { ...step, live })).ok) throw Error("The server withdrew the approval.");
+      mark(home, "used", await sha256(a.id));
+      mkdirSync(join(home, "site-probes"), { recursive: true, mode: 0o700 });
+      const f = await probeFile(plan.host);
+      writeFileSync(f + ".new", JSON.stringify(kept), { mode: 0o600 });
+      renameSync(f + ".new", f);
+      const shadowed = plan.probe && Object.hasOwn(p.site.probes, plan.finding) ? " projects.json has one for this finding too, and that one is used." : "";
+      return (plan.probe ? "Probe for " : "Probe removed for ") + plan.finding + " on " + plan.host + "." + shadowed;
+    },
     /** Look for the ticket first, then create it. One copy, whatever broke off before. */
     async sendTicket(step: Step) {
       const plan = ticketPlan.parse(JSON.parse(step.plan));
@@ -696,6 +739,7 @@ export function supervisor(o: {
         if (step.action === "change-infrastructure" && isInfra(step.plan)) result = { ok: true, output: await change(step) };
         else if (step.action === "check-site") result = { ok: true, output: await this.checkNow(step) };
         else if (step.action === "send-ticket") result = { ok: true, output: await this.sendTicket(step) };
+        else if (step.action === "set-probe") result = { ok: true, output: await this.setProbe(step) };
         else if (step.action !== "push" && step.action !== "open-pr") throw Error("This runner does not do that.");
         else result = { ok: true, output: await act(step) };
       } catch (e) {

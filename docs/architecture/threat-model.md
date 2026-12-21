@@ -39,6 +39,7 @@ Provider keys, repository and cloud credentials, source code, findings, approval
 | Leaked database | Read webhook URLs, which are credentials | URLs sealed with AES-GCM under a key derived from `XENON_SECRET`, bound to the workspace and the hook | B5 |
 | Dishonest server | Create tickets in a team's tracker | `send-ticket` is automatic, so a dishonest server can create tickets in trackers the runner's owner listed, with text it chooses. It cannot reach other trackers, read tracker contents beyond its own markers, or learn the token, which stays on the runner. Accepted for now; making it an approved action would remove the risk | B6 |
 | Public tracker | Expose an unfixed problem | No finding title in tickets; paths only with `sharePath`; public GitHub repositories refused without `allowPublic` | B6 |
+| Dishonest server | Point a probe at a page that changes data | A probe from the web is kept only after a passkey signs its exact text, checked on the runner; only GET, only hosts in projects.json. The person still has to read it: a signed `GET /delete?id=1` is still harmful | B4 |
 
 ## Known limits
 

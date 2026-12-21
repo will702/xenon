@@ -3,7 +3,10 @@ import { HTTPException } from "hono/http-exception";
 import { generateAuthenticationOptions } from "@simplewebauthn/server";
 import { z } from "zod";
 import { gate } from "../../packages/policy/index.ts";
-import { cancel, create, sweep } from "../../packages/jobs/index.ts";
+import { cancel, create, prepare, sweep } from "../../packages/jobs/index.ts";
+import { probe } from "../../packages/runner/probe.ts";
+/** The commit an approval names when there is none. */
+const none = "0".repeat(40);
 import {
   approvalChallenge,
   approvalText,
@@ -252,6 +255,29 @@ jobs.all("/:step?", async (c) => {
     const after = job ? undefined : await again();
     if (!job && !after) throw refuse("This check could not be started. Try again.", 409);
     return c.json({ job: job ?? after!.id, status: job ? "queued" : after!.status, again: !job, runner });
+  }
+  if (step === "set-probe") {
+    if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
+    const input = z
+      .object({
+        // Chosen from the workspace's sites; the runner also needs it in its projects.json.
+        host: z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name."),
+        finding: z.string().min(1).max(50),
+        probe: probe.nullable(),
+      })
+      .parse(body);
+    const known = await db.prepare("SELECT runner FROM sites WHERE space=? AND host=? AND enabled=1").bind(row.id, input.host).first<{ runner: string | null }>();
+    if (!known) throw refuse("That site is not in this workspace, or its checks are off.");
+    if (!known.runner) throw refuse("No runner knows " + input.host + " yet.", 409);
+    const plan = JSON.stringify({ host: input.host, finding: input.finding, probe: input.probe });
+    const job = await create(db, row.id, {
+      kind: "set-probe", repository: "", domain: input.host, environment: "production",
+      steps: [{ action: "set-probe", plan }], ms: 86400000, runner: known.runner,
+    }, now);
+    if (!job) throw refuse("This workspace has too many open jobs.", 409);
+    // A probe has no commit; the approval still names one, so both are zeros.
+    await prepare(db, { job, n: 0, space: row.id }, { plan, base: none, target: none });
+    return c.json({ job, plan });
   }
   if (step === "send-ticket") {
     if (!ticketsOn(c.env)) throw refuse("This server sends no tickets.");

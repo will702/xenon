@@ -416,7 +416,7 @@ Agar Xenon tahu commit mana yang berjalan, terbitkan `/.well-known/xenon-release
 - **Deployed:** situs sendiri menyebut commit yang memuat perbaikan itu.
 - **Production-verified:** probe untuk temuan itu pernah memperlihatkan masalahnya pada commit tanpa perbaikan, dan sekarang tidak lagi. Halaman yang error, pindah, atau meminta login tidak dihitung sebagai bukti. Jadi tulis probe **sebelum** perbaikannya di-deploy. `runner start` langsung memeriksa begitu pull request untuk temuan itu terbuka; tanpa itu, jalankan `check` sendiri.
 
-Probe adalah permintaan `GET` yang Anda tulis sendiri. Jangan arahkan ke alamat yang mengubah data. Commit dan digest berasal dari pengakuan situs itu sendiri; Xenon tidak bisa membuktikan bahwa situsnya jujur.
+Probe juga bisa ditulis di web, di lembar temuan (**Write a probe**): pilih situs, path dan jawaban yang diharapkan. Probe itu baru disimpan setelah Anda menyetujuinya dengan passkey; runner memeriksa tanda tangan atas probe persis itu, hanya untuk host di `projects.json`-nya, lalu menyimpannya di `~/.xenon/site-probes`. Bila `projects.json` punya probe untuk temuan yang sama, yang di `projects.json` yang dipakai. Batas 20 probe berlaku untuk gabungan keduanya. Menghapus probe memakai jalur yang sama. Probe adalah permintaan `GET` yang Anda tulis sendiri. Jangan arahkan ke alamat yang mengubah data. Commit dan digest berasal dari pengakuan situs itu sendiri; Xenon tidak bisa membuktikan bahwa situsnya jujur.
 
 ### Mengubah infrastruktur
 

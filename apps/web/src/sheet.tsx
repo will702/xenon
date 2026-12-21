@@ -6,6 +6,7 @@ import { place, plural, type Sync } from "./lib.ts";
 import { ZodError } from "zod";
 import { normalize } from "../../../packages/reports/normalize.ts";
 import { Code, Level } from "./parts.tsx";
+import { ProbeForm } from "./probe.tsx";
 
 export type Open = { finding: Finding } | { upload: "import" | "compare" };
 
@@ -119,6 +120,7 @@ export function Sheet({
             >
               {f.refs.join("\n")}
             </Code>
+            {state.accounts && <ProbeForm finding={f.id} />}
           </>
         )}
         {upload && (

@@ -1228,3 +1228,69 @@ it("sends an approved ticket once, even after two clicks or a break after it was
   for (const actor of ["client", "owner", "runner", "agent:triage"] as const) expect(allowed(actor, "send-ticket"), actor).toBe(false);
   expect(allowed("runner", "exported")).toBe(true);
 });
+/** B4: probes written on the web, kept only after a passkey signed that exact probe. */
+it("keeps a probe from the web only with a passkey signature over it, and uses it in checks", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const ask = (finding: string, probe: object | null) => t.s.web.go("jobs/set-probe", { host: "shop.example.com", finding, probe });
+    const { job } = await read(await ask("XE-9", { path: "/admin", status: 404 }));
+    // Nothing happens without the passkey.
+    expect(await t.r.once()).toBe(false);
+    await t.s.approve(job);
+    await t.r.once();
+    expect(t.step(job)).toMatchObject({ status: "done", output: "Probe for XE-9 on shop.example.com." });
+    const { results } = await t.r.check("shop");
+    expect(results.map((r) => r.check)).toEqual(expect.arrayContaining(["Fix XE-9", "Fix XE-101"]));
+    expect(t.site.seen.some((r) => r.url === "/admin")).toBe(true);
+    // projects.json wins for the same finding.
+    const same = (await read(await ask("XE-101", { path: "/other", status: 200 }))).job;
+    await t.s.approve(same);
+    await t.r.once();
+    expect(t.step(same).output).toContain("projects.json has one for this finding too");
+    // Removing goes the same way.
+    const gone = (await read(await ask("XE-9", null))).job;
+    await t.s.approve(gone);
+    await t.r.once();
+    expect((await t.r.check("shop")).results.map((r) => r.check)).not.toContain("Fix XE-9");
+    for (const actor of ["client", "owner", "runner", "agent:fix"] as const) expect(allowed(actor, "set-probe"), actor).toBe(false);
+    expect((await t.s.post("set-probe", { host: "shop.example.com", finding: "X", probe: null }, t.s.me.key)).status).toBe(403);
+  } finally {
+    t.site.close();
+  }
+});
+it("refuses a probe the server changed after it was signed, a host it does not check, and a 21st probe", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const ask = (finding: string, probe: object) => t.s.web.go("jobs/set-probe", { host: "shop.example.com", finding, probe });
+    const { job } = await read(await ask("XE-9", { path: "/harmless", status: 200 }));
+    await t.s.approve(job);
+    // A dishonest server swaps the path for one that deletes something.
+    const plan = JSON.stringify({ host: "shop.example.com", finding: "XE-9", probe: { path: "/delete?id=1", status: 200 } });
+    t.s.h.db.prepare("UPDATE steps SET plan=?,hash=? WHERE job=?").run(plan, await sha256(plan), job);
+    await t.r.once();
+    expect(t.step(job)).toMatchObject({ status: "failed", output: "There is no valid approval for this exact probe." });
+    expect(t.site.seen.some((r) => r.url.startsWith("/delete"))).toBe(false);
+    // A host this runner's projects.json does not name.
+    const db = t.s.h.env.DB, space = t.s.me.space;
+    const other = (await create(db, space, { kind: "set-probe", repository: "", domain: "evil.example.com", environment: "production", steps: [{ action: "set-probe", plan: JSON.stringify({ host: "evil.example.com", finding: "X", probe: { path: "/", status: 200 } }) }], ms: 3600000, runner: t.s.me.id }))!;
+    t.s.h.db.prepare("UPDATE steps SET base=?,target=? WHERE job=?").run("0".repeat(40), "0".repeat(40), other);
+    await t.s.approve(other);
+    await t.r.once();
+    expect(t.step(other).output).toBe("No project on this runner checks evil.example.com.");
+    // projects.json has one probe; nineteen from the web make twenty, the next is refused.
+    const site = t.s.projects.shop.site!;
+    Object.assign(site.probes, Object.fromEntries(Array.from({ length: 18 }, (_, i) => ["XE-" + (200 + i), { path: "/p" + i, status: 200 }])));
+    const last = (await read(await ask("XE-300", { path: "/last", status: 200 }))).job;
+    await t.s.approve(last);
+    await t.r.once();
+    expect(t.step(last).status).toBe("done");
+    const over = (await read(await ask("XE-301", { path: "/over", status: 200 }))).job;
+    await t.s.approve(over);
+    await t.r.once();
+    expect(t.step(over).output).toBe("A site can have 20 probes, from projects.json and the web together.");
+  } finally {
+    t.site.close();
+  }
+});
