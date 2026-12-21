@@ -1427,7 +1427,7 @@ it("never opens a second merge request on GitLab, whatever breaks off", async ()
     // Fill in the head GitLab would report once the branch is pushed.
     mr = undefined;
     await r.once();
-    if (mr) (mr as { sha: string }).sha = (await s.live())!;
+    if (mr) (mr as unknown as { sha: string }).sha = (await s.live())!;
     expect((await s.jobs())[0].status, fail).toBe("running");
     s.h.db.exec("UPDATE steps SET lease=1");
     mode = "";
@@ -1439,7 +1439,7 @@ it("never opens a second merge request on GitLab, whatever breaks off", async ()
       await s.approve(again.job!);
       await r.once();
       expect(count).toBe(1);
-      (mr as { sha: string }).sha = (await s.live())!;
+      (mr as unknown as { sha: string }).sha = (await s.live())!;
     }
     // GitLab's own words map to Xenon's: opened is open, merged carries its commit.
     Object.assign(mr!, { state: "merged", merge_commit_sha: "d".repeat(40) });
