@@ -32,16 +32,27 @@ export function client() {
       body: JSON.stringify(body),
     });
     const result = (await response.json()) as View & { error: string };
-    if (!response.ok) throw Error(result.error);
+    if (!response.ok) throw Object.assign(Error(result.error), { status: response.status });
     return result;
   }
   const state = (): Promise<View> => call("state");
   return {
     state,
-    async change(action: string, input: object = {}) {
-      const { version } = await state();
-      await call(action, { ...input, version });
-      return state();
+    /**
+     * Another client may change the workspace between reading its version and sending:
+     * two CI runs at once, for example. Read again and retry a few times, then give up.
+     */
+    async change(action: string, input: object = {}, tries = 3) {
+      for (let i = 1; ; i++) {
+        const { version } = await state();
+        try {
+          await call(action, { ...input, version });
+          return state();
+        } catch (e) {
+          if ((e as { status?: number }).status !== 409 || i >= tries) throw e;
+          await new Promise((done) => setTimeout(done, 200 * i + Math.random() * 300));
+        }
+      }
     },
   };
 }

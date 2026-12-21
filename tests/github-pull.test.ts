@@ -38,7 +38,7 @@ function hub(o: { dependabot?: number; secrets?: number } = {}) {
       const second = r.url.searchParams.get("after") === "c2";
       return {
         json: [{ number: second ? 2 : 1, dependency: { package: { name: second ? "lodash" : "minimist" }, manifest_path: "package-lock.json" }, security_advisory: { ghsa_id: second ? "GHSA-2" : "GHSA-1", summary: "Prototype pollution", severity: "high" } }],
-        headers: second ? {} : { link: '<https://api.github.com/repos/o/shop/dependabot/alerts?after=c2>; rel="next"' },
+        headers: second ? ({} as Record<string, string>) : { link: '<https://api.github.com/repos/o/shop/dependabot/alerts?after=c2>; rel="next"' },
       };
     },
     (r) => {
