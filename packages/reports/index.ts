@@ -58,6 +58,9 @@ const secrets = new RegExp(
     /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*-----|$)/,
     /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/, // credentials in a URL
     /bearer\s+\S+/,
+    // Request and response headers that scanners of live sites copy into their messages.
+    /\b(?:set-)?cookie["']?\s*[:=]\s*[^'"\n]+/,
+    /\bauthorization["']?\s*[:=]\s*[^'"\n]+/,
     /(?:password|passwd|secret|token|api[_-]?key)["']?\s*[:=]\s*\S+/,
     /\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/, // JWT
     /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
@@ -133,7 +136,8 @@ export async function parse(input: unknown) {
         tool: clean(tool),
         rule: clean(r.ruleId),
         title,
-        path: clean(uri.split(/[?#]/)[0]),
+        // A web scanner's findings differ by their query; a file's never do.
+        path: clean(/^https?:\/\//i.test(uri) ? uri.split("#")[0] : uri.split(/[?#]/)[0]),
         line,
         level,
         refs: [] as string[],

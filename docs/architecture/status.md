@@ -20,6 +20,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | A1 | Connector contract in `packages/connectors`: types, event schema that refuses any field outside the contract, one HTTPS caller (timeout, size cap, no redirects, `Retry-After`, errors without address, token or answer), a fake service and one contract test run for every registered connector | none | On branch |
 | A2 | `xenon pull github owner/repo`: the newest code scanning analysis per tool and category on the branch, Dependabot and secret scanning alerts (`hide_secret=true`, the value never read) as one report; sources that are off are named unavailable; own read token `XENON_GITHUB_READ_TOKEN` | none | On branch, tested against a fake GitHub |
 | A3 | GitHub Action `actions/import`: sends SARIF as a follow-up by default, `import` only on purpose; skips with a note when there is no key (fork pull requests); job summary of still there, not seen and new; the CLI retries after a 409. Example workflow in `docs/examples/xenon.yml` | none | On branch, its script tested against a local server; never run on GitHub |
+| A4 | Gitleaks, OSV-Scanner and Checkov, on the host and in the sandbox, pinned by digest; repository ignore files (`.gitleaks.toml`, `.gitleaksignore`, `.checkov.yaml`, `osv-scanner.toml`) are deleted first and `gitleaks:allow` is ignored; OSV downloads its database with only the lockfiles in the box, then scans offline. Imports of ZAP and Nuclei keep findings apart by their URL query; `Cookie` and `Authorization` headers are now redacted | none | On branch; OSV-Scanner untested here (its image is on ghcr.io) |
 
 **Checks at this commit:** `npm test` 178 passed and 1 skipped (jsdom is optional); `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server, on local Workers and against the deployed instance.
 
@@ -39,6 +40,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 
 - **Large real reports.** The samples are the tools' own small test outputs. A CodeQL or Trivy report from a large public project, several megabytes, was not imported. ZAP's sample is hand-written in the shape of its template, not a real scan.
 - **Pulling from real GitHub.** `xenon pull github` was tested only against a fake of the REST API.
+- **OSV-Scanner in the sandbox.** Its image could not be pulled here, so its sandbox test has never passed; the image path `/osv-scanner` and the offline database flow are from its documentation. Gitleaks and Checkov passed real sandbox runs.
 - **CI on GitHub.** The workflow and its Docker check ran here by hand, step by step, but never on GitHub Actions.
 - **Probe now against a real site.** As with every site check: a local fake HTTPS site in tests, and in `tests/runner.live.ts` a real runner that refuses a host missing from its projects.json.
 

@@ -1,4 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { levels } from "./index.ts";
 import { clip, entry, severity, uri, type Entry } from "./sarif.ts";
 export { clip, entry, severity, uri, type Entry };
@@ -114,9 +117,33 @@ export const scanners = {
     bin: process.platform === "win32" ? "npm.cmd" : "npm",
     args: () => ["audit", "--json"],
     cwd: (target: string) => target,
+    // It exits with 1 whenever it finds vulnerabilities.
+    found: [1],
     convert: npmAudit,
   },
+  gitleaks: {
+    bin: "gitleaks",
+    args: (target: string) => ["dir", target, "--report-format", "sarif", "--report-path", "-", "--redact", "--no-banner", "--exit-code", "0", "--ignore-gitleaks-allow", "--log-level", "error"],
+    convert: sarif("gitleaks"),
+  },
+  "osv-scanner": {
+    bin: "osv-scanner",
+    args: (target: string) => ["scan", "source", "--format", "sarif", "-r", target],
+    // 1: something was found. 128: no packages to look at, which is a clean, empty scan.
+    found: [1],
+    empty: [128],
+    convert: sarif("osv-scanner"),
+  },
+  checkov: {
+    bin: "checkov",
+    // Its SARIF only goes to a file: stdout carries a banner.
+    args: (target: string, out?: string) => ["-d", target, "-o", "sarif", "--output-file-path", out ?? ".", "--skip-download", "--soft-fail", "--quiet"],
+    file: "results_sarif.sarif",
+    convert: sarif("checkov"),
+  },
 } as const;
+/** Files in which a repository tells a scanner what to skip. The scanned code does not get a say. */
+export const ignoreFiles = [".semgrepignore", ".gitleaks.toml", ".gitleaksignore", ".checkov.yaml", ".checkov.yml", "osv-scanner.toml"];
 export type Scanner = keyof typeof scanners;
 export function scan(name: Scanner, target = "."): Run {
   const s = scanners[name];
@@ -134,16 +161,23 @@ export function scan(name: Scanner, target = "."): Run {
     throw Error(name + " is not installed or cannot be run.");
   }
   let out: string;
+  const dir = "file" in s ? mkdtempSync(join(tmpdir(), "xenon-scan-")) : undefined;
   try {
-    out = run(s.args(target), "cwd" in s ? s.cwd(target) : undefined);
-  } catch (e) {
-    const err = e as { status?: number; stdout?: string };
-    // npm audit exits with status 1 whenever it finds vulnerabilities.
-    if (name !== "npm-audit" || err.status !== 1 || !err.stdout)
-      throw Error(name + " failed with exit code " + (err.status ?? "?") + ".");
-    out = err.stdout;
+    try {
+      out = run(s.args(target, dir), "cwd" in s ? s.cwd(target) : undefined);
+    } catch (e) {
+      const err = e as { status?: number; stdout?: string };
+      if ("empty" in s && (s.empty as readonly number[]).includes(err.status ?? -1))
+        return { tool: { driver: { name } }, results: [] };
+      if (!("found" in s) || !(s.found as readonly number[]).includes(err.status ?? -1) || (!err.stdout && !dir))
+        throw Error(name + " failed with exit code " + (err.status ?? "?") + ".");
+      out = err.stdout ?? "";
+    }
+    if (dir && "file" in s) out = readFileSync(join(dir, s.file), "utf8");
+    return s.convert(out);
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
   }
-  return s.convert(out);
 }
 export function toSarif(runs: Run[]) {
   const all = runs.flatMap((run) => run.results.map((result) => ({ run, result })));

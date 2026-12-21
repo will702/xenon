@@ -14,9 +14,9 @@ const sarif = (...runs: object[][]) => ({
   version: "2.1.0",
   runs: runs.map((results, i) => ({ tool: { driver: { name: "tool" + i, rules: [{ id: "R" }] } }, artifacts: [{ location: { uri: "a.js" } }], results })),
 });
-it("imports reports from CodeQL, Semgrep, Trivy and ZAP, or says why not", async () => {
+it("imports reports from CodeQL, Semgrep, Trivy, ZAP and Nuclei, or says why not", async () => {
   const files = readdirSync("fixtures/samples").filter((f) => f.endsWith(".sarif"));
-  expect(files.sort()).toEqual(["codeql-artifact-index.sarif", "codeql.sarif", "semgrep.sarif", "trivy.sarif", "zap.sarif"]);
+  expect(files.sort()).toEqual(["codeql-artifact-index.sarif", "codeql.sarif", "nuclei.sarif", "semgrep.sarif", "trivy.sarif", "zap.sarif"]);
   for (const f of files) {
     const { report, dropped } = normalize(sample(f));
     expect(dropped, f).toEqual([]);
@@ -97,4 +97,19 @@ it("shows what was left out, from the server and from the client", async () => {
   expect(((await refused.json()) as { error: string }).error).toContain("runs without a results list");
   await web("import", { version: s.version, report: sarif([result("R", "a.js")]), dropped: [{ code: "no-rule", count: 2 }] });
   expect((await state()).dropped).toEqual([{ code: "no-rule", count: 2 }]);
+});
+
+it("keeps findings of web scanners apart by their query, and their headers out", async () => {
+  for (const f of ["zap.sarif", "nuclei.sarif"]) {
+    const out = await parse(normalize(sample(f)).report);
+    // Two findings of one rule on one page that differ only in the query stay two, and look different.
+    expect(new Set(out.map((x) => x.path)).size, f).toBe(out.length);
+    expect(JSON.stringify(out)).not.toContain("synthetic-cookie");
+  }
+  const short = sarif([{ ...result("R", "https://shop.example.com/"), message: { text: "found\ncurl -H 'Cookie: s=abc' -H 'Authorization: Basic dXNlcjpwYXNz'" } }]);
+  const [one] = await parse(short);
+  expect(one.title).not.toContain("abc");
+  expect(one.title).not.toContain("dXNlcjpwYXNz");
+  // Files are as before: the query of a file name is never part of it.
+  expect((await parse(sarif([result("R", "src/a.js?x=1")])))[0].path).toBe("src/a.js");
 });
