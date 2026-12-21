@@ -1,3 +1,4 @@
+import { Refused } from "./forge.ts";
 import type { Token } from "./git.ts";
 /** The few GitHub calls a pull request needs. Only github.com, only with its own token. */
 export type Pull = { number: number; url: string; state: string; head: string; merged?: string };
@@ -23,6 +24,7 @@ export function github(token?: Token, send: typeof fetch = fetch) {
       },
       body: body && JSON.stringify(body),
     });
+    if (res.status >= 400 && res.status < 500) throw new Refused("GitHub answered " + res.status + ".");
     if (!res.ok) throw Error("GitHub answered " + res.status + ".");
     return res.json();
   }

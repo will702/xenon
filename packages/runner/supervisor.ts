@@ -9,6 +9,8 @@ import { z } from "zod";
 import { gate, gateFor } from "../policy/index.ts";
 import type { Fix } from "../agent/fix.ts";
 import { github, type Hub, type Pull } from "./github.ts";
+import { gitlab } from "./gitlab.ts";
+import { Refused } from "./forge.ts";
 import { isTest } from "./guard.ts";
 import { pullText, type Record } from "./pull.ts";
 import { openRepo, remote, type Repo, type Token } from "./git.ts";
@@ -117,7 +119,10 @@ export function supervisor(o: {
 }) {
   const { me, call, home } = o;
   const log = o.log ?? (() => {});
-  const hub = o.hub ?? github(o.token);
+  /** GitHub for github.com remotes, GitLab for any other https remote the owner wrote down. */
+  let hubs: { github?: Hub; gitlab?: Hub } = {};
+  const hubOf = (remote: string): Hub =>
+    o.hub ?? (/^https:\/\/github\.com\//.test(remote) ? (hubs.github ??= github(o.token)) : (hubs.gitlab ??= gitlab(o.token)));
   const repoFor = async (p: Project): Promise<Repo> =>
     openRepo(join(home, "repos", (await sha256(p.source)).slice(0, 32)), p.source, { token: o.token });
   /** Only destinations the person configured here, whatever the server says. */
@@ -201,16 +206,16 @@ export function supervisor(o: {
     }
     if (!pr) return "Pushed " + plan.commit + " to " + plan.branch;
     const there = async () => {
-      const found = await hub.find(plan.remote, plan.branch, pr.into);
+      const found = await hubOf(plan.remote).find(plan.remote, plan.branch, pr.into);
       return found?.state === "open" && found.head === plan.commit ? found : undefined;
     };
     try {
-      const pull = (await there()) ?? (await hub.open(plan.remote, { ...pr, branch: plan.branch }));
+      const pull = (await there()) ?? (await hubOf(plan.remote).open(plan.remote, { ...pr, branch: plan.branch }));
       await proposed(plan, pull);
       return "Opened " + pull.url;
     } catch (e) {
-      if (/GitHub answered 4/.test((e as Error).message))
-        throw Error("The branch is pushed, but GitHub refused the pull request. Ask again with: xenon runner pr. " + (e as Error).message);
+      if (e instanceof Refused)
+        throw Error("The branch is pushed, but the pull request was refused. Ask again with: xenon runner pr. " + e.message);
       throw new Unclear("The pull request may or may not be open. It is checked again later.");
     }
   }
@@ -369,7 +374,7 @@ export function supervisor(o: {
       const r = recorded(commit);
       if (action === "open-pr" && r && !r.fix) await this.record(name, { title: r.title }, r.result);
       const pr = action === "open-pr" ? await pullFor(p, repo, what) : undefined;
-      if (pr) hub.parts(to);
+      if (pr) hubOf(to).parts(to);
       const plan = await pushPlan(repo, what, pr);
       const automatic =
         p.automaticPr && !!pr && r!.result.state === "test-verified" && !runs.test(r!.result.path) &&
@@ -437,7 +442,7 @@ export function supervisor(o: {
           let happened = now === plan.commit,
             evidence = "The branch is at " + now;
           if (happened && s.action === "open-pr") {
-            const pull = await hub.find(plan.remote, plan.branch, project.into);
+            const pull = await hubOf(plan.remote).find(plan.remote, plan.branch, project.into);
             happened = pull?.head === plan.commit;
             evidence += happened ? ". " + pull!.url : ". The push happened, but there is no pull request. Ask with: xenon runner pr";
             if (happened) await proposed(plan, pull!);
@@ -453,7 +458,7 @@ export function supervisor(o: {
     async watch() {
       for (const f of (await call("open-fixes", {})).fixes as { id: string; repository: string; branch: string; target: string; evidence: string }[]) {
         try {
-          const pull = await hub.find(f.repository, f.branch, known(f.repository).into);
+          const pull = await hubOf(f.repository).find(f.repository, f.branch, known(f.repository).into);
           if (!pull?.merged || pull.url !== f.evidence) continue;
           const more = pull.head === f.target ? "" : ", with commits that Xenon did not check";
           await call("reached", { fix: f.id, state: "merged", commit: pull.merged, evidence: pull.url + " was merged" + more });

@@ -25,6 +25,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | B6, A6 | Send approved tickets: `send-ticket` jobs (automatic, in `changing`), one per ticket and tracker (`exports`, migration 0014), only to trackers in the runner's projects.json, which it announces. The runner looks for a hashed marker first and, after a break, looks again instead of sending twice. GitHub Issues (list, not search; public repositories refused unless allowed), Jira Cloud (ADF, label marker) and Linear (GraphQL, errors read from 200 answers) | `tickets` | On branch; tested against fakes only |
 | B4 | Probes from the web: `set-probe` (gate `approve`) with the host, finding and whole probe in the plan and zero commits; the runner checks the passkey signature itself, validates the probe with the same schema, accepts only hosts in its projects.json and keeps it in `site-probes`; projects.json wins for the same finding; at most 20 probes from both | `sites` | On branch |
 | B8 | The server checks a DNS proof of ownership itself; a runner process killed with SIGKILL mid pull request leaves one pull request after recovery; turning `infra` off refuses approving, authorizing, reading the approval and finishing | none | On branch; the SIGKILL test during `terraform apply` with remote state was not written |
+| A7 | GitLab: merge requests in the shape of `github.ts`, chosen by the remote's host; refusals are a `Refused` error type instead of GitHub's wording; findings from a job artifact (SARIF or GitLab's report, only known fields read) with `xenon pull gitlab`; the never-a-second-pull-request test passes through the GitLab client | none | On branch; tested against a fake GitLab only |
 
 **Checks at this commit:** `npm test` 178 passed and 1 skipped (jsdom is optional); `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server, on local Workers and against the deployed instance.
 
@@ -47,6 +48,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 - **OSV-Scanner in the sandbox.** Its image could not be pulled here, so its sandbox test has never passed; the image path `/osv-scanner` and the offline database flow are from its documentation. Gitleaks and Checkov passed real sandbox runs.
 - **Real Slack and Discord.** Messages were checked against their documented formats only; none was sent to a real channel.
 - **Real trackers.** No ticket was sent to a real GitHub, Jira or Linear.
+- **Real GitLab.** Merge requests and artifacts were tested against a fake of the REST API only.
 - **CI on GitHub.** The workflow and its Docker check ran here by hand, step by step, but never on GitHub Actions.
 - **Probe now against a real site.** As with every site check: a local fake HTTPS site in tests, and in `tests/runner.live.ts` a real runner that refuses a host missing from its projects.json.
 

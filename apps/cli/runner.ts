@@ -109,8 +109,8 @@ export async function runner([cmd, ...args]: string[]): Promise<unknown> {
     const { proofs, told: _, ...shown } = result;
     for (const x of proofs) note((x.ok ? "ok   " : "note ") + x.check);
     if (!result.commit) return shown;
-    if (!p.remote?.startsWith("https://github.com/"))
-      return { ...shown, next: "Only github.com remotes get a pull request. Use `xenon runner push`." };
+    if (!p.remote?.startsWith("https://"))
+      return { ...shown, next: "Only https remotes on GitHub or GitLab get a pull request. Use `xenon runner push`." };
     const { plan, diff, body, done } = await boss.propose(name, branch, "open-pr");
     note([diff, body, plan].join("\n\n"));
     return { ...shown, next: done ?? "Approve the pull request in Connect while `xenon runner start` is running." };

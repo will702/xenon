@@ -372,6 +372,18 @@ Mengubah tes lama, membungkam aturan, atau mengubah konfigurasi pemeriksaan dan 
 
 Untuk remote `https://github.com/`, runner lalu meminta satu persetujuan untuk push dan pull request sekaligus. Tokennya perlu izin *Contents* dan *Pull requests: write*. Dengan `"automaticPr": true`, pull request dibuka tanpa bertanya, tetapi hanya untuk perbaikan *test-verified* yang cuma mengubah berkas temuan itu dan menambah tes baru. Ingat bahwa push sebuah cabang bisa menjalankan CI Anda dengan kode tersebut sebelum ada yang meninjaunya. Bila permintaan terputus, ulangi dengan `runner pr toko xenon/xe-101`. Cabang tujuan diatur lewat `"into"`, bawaannya `main`. Batas satu pekerjaan: 45 menit, 60 permintaan, 2 juta token dan 3 dolar.
 
+### GitLab
+
+Remote `https://` selain github.com dianggap GitLab, termasuk GitLab yang di-host sendiri; tulis host publiknya di `remote`, dan isi `XENON_GIT_TOKEN` dengan token untuk host itu. Perbaikan lalu membuka merge request, dengan pengamanan yang sama seperti pull request: dicari dulu sebelum dibuat, dan bila koneksi putus dicari lagi, tidak dibuat dua kali.
+
+Temuan dari GitLab diambil dari artefak job, bukan dari Vulnerability Findings API yang sedang dihentikan:
+
+```sh
+XENON_GITLAB_READ_TOKEN=… node apps/cli/main.ts pull gitlab https://gitlab.example.com/grup/proyek --job semgrep-sast --artifact gl-sast-report.json --follow-up
+```
+
+Artefak boleh berupa SARIF atau laporan keamanan GitLab (`gl-*-report.json`). Dari laporan GitLab hanya kolom yang dikenal yang dibaca; potongan kode berisi rahasia dari secret detection tidak pernah disentuh.
+
 ### Mengirim tiket ke pelacak
 
 Perlu `XENON_FEATURES=accounts,jobs,tickets`. Tulis pelacak di proyek dalam `projects.json`. Tokennya tetap di komputer runner, disebut lewat nama variabel lingkungan:

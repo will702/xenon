@@ -36,8 +36,11 @@ const reached: Record<string, string> = {
   patched: "Patched", "test-verified": "Test-verified", proposed: "Pull request open", merged: "Merged",
   deployed: "Deployed", "production-verified": "Production-verified",
 };
-/** GitHub addresses come from the runner. Anything else stays text. */
-const link = (s: string) => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?=$| )/.exec(s)?.[0];
+/** Pull and merge request addresses come from the runner. Anything else stays text. */
+const link = (s: string) =>
+  /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?=$| )/.exec(s)?.[0] ??
+  // A GitLab merge request, on the host the runner's owner wrote down.
+  /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}\/[\w.-]+(?:\/[\w.-]+)+\/-\/merge_requests\/\d+(?=$| )/.exec(s)?.[0];
 const checks = (evidence: string) => {
   try {
     return (JSON.parse(evidence) as { check: string; ok: boolean }[]).map((p) => p.check + (p.ok ? " ✓" : "")).join(", ");

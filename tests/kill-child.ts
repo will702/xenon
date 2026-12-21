@@ -9,7 +9,7 @@ const call: Call = async (step, body) => {
     headers: { "content-type": "application/json", authorization: "Bearer " + cfg.me.key },
     body: JSON.stringify(body),
   });
-  const out = await res.json();
+  const out = (await res.json()) as { error?: string };
   if (!res.ok) throw Error(out.error);
   return out;
 };

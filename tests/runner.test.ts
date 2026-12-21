@@ -9,6 +9,8 @@ import type { Seen } from "./services.ts";
 import { allowed } from "../packages/policy/index.ts";
 import { limiter } from "../apps/server/bindings.ts";
 import { deliver } from "../apps/api/events.ts";
+import { parse } from "../packages/reports/index.ts";
+import { normalize } from "../packages/reports/normalize.ts";
 import { service } from "./services.ts";
 import type { Fix } from "../packages/agent/fix.ts";
 import { github, type Pull } from "../packages/runner/github.ts";
@@ -1317,7 +1319,7 @@ it("refuses an infrastructure change at approval and while it runs once infra is
   const s = await setup();
   const plan = { action: "change-infrastructure", repository: "https://github.com/o/r", environment: "production", plan: "Terraform plan text", base: "a".repeat(40), target: "b".repeat(40) };
   const { job } = await read(await s.post("propose", plan, s.me.key));
-  const env = s.h.env as { XENON_FEATURES: string };
+  const env = s.h.env as unknown as { XENON_FEATURES: string };
   const on = env.XENON_FEATURES;
   const off = () => (env.XENON_FEATURES = on.replace(",infra", ""));
   // Off before approving: the passkey is not even asked for.
@@ -1398,3 +1400,76 @@ it("opens one pull request when the runner is killed while GitHub is creating it
     gh.close();
   }
 }, 60000);
+/** A7: the same as for GitHub, through the GitLab client and a stand-in for its REST API. */
+it("never opens a second merge request on GitLab, whatever breaks off", async () => {
+  const { gitlab } = await import("../packages/runner/gitlab.ts");
+  const at = "https://gitlab.example.com/group/sub/shop";
+  for (const [fail, status, opened] of [["after", "done", 1], ["before", "failed", 0]] as const) {
+    const w = await withFix();
+    const { s } = w;
+    let mr: object | undefined, count = 0, mode: string = fail;
+    const api = service((req) => {
+      if (req.headers["private-token"] !== "gl-tok") return { status: 401 };
+      if (req.url.pathname !== "/api/v4/projects/group%2Fsub%2Fshop/merge_requests") return { status: 404 };
+      if (req.method === "GET") return { json: mr ? [mr] : [] };
+      if (mode === "before") return { status: 502 };
+      count++;
+      const b = JSON.parse(req.body);
+      mr = { iid: 7, web_url: at + "/-/merge_requests/7", state: "opened", sha: "", merge_commit_sha: null, squash_commit_sha: null, ...b };
+      return mode === "after" ? { drop: true } : { status: 201, json: mr };
+    });
+    const real = gitlab({ host: "gitlab.example.com", value: "gl-tok" }, api.send);
+    // The pushes go to a local remote; its merge requests live at `at`.
+    const hub = { parts: () => real.parts(at), find: (_: string, b: string, i: string) => real.find(at, b, i), open: (_: string, p: Parameters<typeof real.open>[1]) => real.open(at, p) };
+    const r = supervisor({ me: s.me, call: s.call, home: s.home, projects: s.projects, hub: hub as never, log: () => {} });
+    const { job } = await r.propose("shop", "xenon/f", "open-pr");
+    await s.approve(job!);
+    // Fill in the head GitLab would report once the branch is pushed.
+    mr = undefined;
+    await r.once();
+    if (mr) (mr as { sha: string }).sha = (await s.live())!;
+    expect((await s.jobs())[0].status, fail).toBe("running");
+    s.h.db.exec("UPDATE steps SET lease=1");
+    mode = "";
+    await r.recover();
+    expect((await s.jobs())[0].status, fail).toBe(status);
+    expect(count, fail).toBe(opened);
+    if (!opened) {
+      const again = await r.propose("shop", "xenon/f", "open-pr");
+      await s.approve(again.job!);
+      await r.once();
+      expect(count).toBe(1);
+      (mr as { sha: string }).sha = (await s.live())!;
+    }
+    // GitLab's own words map to Xenon's: opened is open, merged carries its commit.
+    Object.assign(mr!, { state: "merged", merge_commit_sha: "d".repeat(40) });
+    expect(await real.find(at, "xenon/f", "main")).toMatchObject({ state: "closed", merged: "d".repeat(40), url: at + "/-/merge_requests/7" });
+  }
+});
+it("pulls findings from a GitLab job artifact, SARIF or GitLab's own format, without the secret", async () => {
+  const { gitlab: findings } = await import("../packages/connectors/gitlab.ts");
+  const secret = "glpat-SYNTHETICsecret0123456789";
+  const report = {
+    version: "15.0.0",
+    scan: { scanner: { name: "Gitleaks" } },
+    vulnerabilities: [
+      { id: "1", name: "GitLab personal access token", severity: "Critical", identifiers: [{ type: "gitleaks_rule_id", value: "gitlab_personal_access_token" }], location: { file: "config/dev.env", start_line: 3 }, raw_source_code_extract: secret },
+      { id: "2", message: "lodash prototype pollution", severity: "High", identifiers: [{ value: "CVE-2020-8203" }], location: { dependency: { package: { name: "lodash" } } } },
+    ],
+  };
+  const api = service((req) =>
+    req.url.pathname === "/api/v4/projects/group%2Fshop/jobs/artifacts/main/raw/gl-secret-detection-report.json" && req.url.searchParams.get("job") === "secret_detection"
+      ? { json: report }
+      : { status: 404 },
+  );
+  const c = findings({ config: { job: "secret_detection", artifact: "gl-secret-detection-report.json" }, send: api.send });
+  const { report: sarif } = await c.pull!({ repository: "https://gitlab.example.com/group/shop", token: "t" });
+  expect(JSON.stringify(sarif)).not.toContain(secret);
+  const found = await parse(normalize(sarif).report);
+  expect(found.map((f) => [f.tool, f.rule, f.path, f.level])).toEqual([
+    ["Gitleaks", "gitlab personal access token", "config/dev.env", "error"],
+    ["Gitleaks", "CVE-2020-8203", "lodash", "error"],
+  ]);
+  const missing = await c.pull!({ repository: "https://gitlab.example.com/group/shop", ref: "dev", token: "t" }).catch((e: Error) => e);
+  expect(String(missing)).toContain("has no such artifact");
+});
