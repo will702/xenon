@@ -37,6 +37,8 @@ Provider keys, repository and cloud credentials, source code, findings, approval
 | Someone who reads a webhook's channel | Learn findings | Events carry only the contract's fields: counts, IDs, states, host and check names; no titles, paths, code, output or secrets. The schema refuses anything else before it is queued | B5 |
 | Forged or replayed webhook | Make a receiver act on a fake event | HMAC-SHA-256 over `time.body` with a per-hook secret shown once; the event ID lets the receiver refuse a repeat | B5 |
 | Leaked database | Read webhook URLs, which are credentials | URLs sealed with AES-GCM under a key derived from `XENON_SECRET`, bound to the workspace and the hook | B5 |
+| Dishonest server | Create tickets in a team's tracker | `send-ticket` is automatic, so a dishonest server can create tickets in trackers the runner's owner listed, with text it chooses. It cannot reach other trackers, read tracker contents beyond its own markers, or learn the token, which stays on the runner. Accepted for now; making it an approved action would remove the risk | B6 |
+| Public tracker | Expose an unfixed problem | No finding title in tickets; paths only with `sharePath`; public GitHub repositories refused without `allowPublic` | B6 |
 
 ## Known limits
 

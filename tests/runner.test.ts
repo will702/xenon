@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { approvalChallenge, approvalText, readApproval } from "../packages/jobs/approval.ts";
 import { claim, create, most, sweep } from "../packages/jobs/index.ts";
+import type { Seen } from "./services.ts";
 import { allowed } from "../packages/policy/index.ts";
 import { limiter } from "../apps/server/bindings.ts";
 import { deliver } from "../apps/api/events.ts";
@@ -22,7 +23,7 @@ import { harness, jar } from "./harness.ts";
 import { passkey } from "./passkey.ts";
 import { site as fakeSite } from "./site.ts";
 const origin = "http://localhost";
-const on = { XENON_FEATURES: "accounts,jobs,sites,infra,webhooks", XENON_ORIGIN: origin, XENON_SECRET: "s".repeat(40) };
+const on = { XENON_FEATURES: "accounts,jobs,sites,infra,webhooks,tickets", XENON_ORIGIN: origin, XENON_SECRET: "s".repeat(40) };
 const read = async (res: Response) => (await res.json()) as any;
 const tops: string[] = [];
 afterEach(() => tops.splice(0).forEach((t) => rmSync(t, { recursive: true, force: true })));
@@ -1169,4 +1170,61 @@ it("raises events for new site problems, approvals that wait, and fix states", a
   } finally {
     t.site.close();
   }
+});
+
+/** B6: approved tickets to a tracker the runner's owner named, once each. */
+it("sends an approved ticket once, even after two clicks or a break after it was made", async () => {
+  const s = await setup();
+  let breakAfter = false;
+  const made: { title: string; body: string; url: string }[] = [];
+  const gh = service((r: Seen) => {
+    if (r.url.pathname === "/repos/o/r") return { json: { private: true } };
+    if (r.method === "POST") {
+      const b = JSON.parse(r.body);
+      made.push({ ...b, url: "https://github.com/o/r/issues/" + (made.length + 1) });
+      // Made, but the answer never arrives.
+      if (breakAfter) return { drop: true };
+      return { json: { html_url: made.at(-1)!.url, body: b.body } };
+    }
+    return { json: made.map((m) => ({ html_url: m.url, body: m.body })) };
+  });
+  Object.assign(s.projects.shop, project.parse({ ...s.projects.shop, trackers: { team: { kind: "issues", target: "o/r", token: "XENON_ISSUES_TOKEN" } } }));
+  const r = supervisor({ me: s.me, call: s.call, home: s.home, projects: s.projects, env: { XENON_ISSUES_TOKEN: "tok" }, send: gh.send, log: () => {} });
+  // Two approved tickets.
+  let state = await read(await s.web.go("state"));
+  await s.web.go("analyze", { version: state.version });
+  state = await read(await s.web.go("state"));
+  for (const d of state.run.drafts.slice(0, 2)) {
+    state = await read(await s.web.go("state"));
+    expect((await s.web.go("decide", { version: state.version, id: d.id, status: "approved", owner: "Backend", action: d.action, check: d.check })).status).toBe(200);
+  }
+  const send = (ticket: string, tracker = "team") => s.web.go("jobs/send-ticket", { ticket, tracker });
+  expect((await send("TK-1")).status).toBe(409);
+  await r.announce();
+  expect((await send("TK-1", "other")).status).toBe(409);
+  const [a, b] = await Promise.all([send("TK-1"), send("TK-1")]).then((x) => Promise.all(x.map(read)));
+  expect(a.job).toBe(b.job);
+  expect(a.plan).not.toContain("src/");
+  await r.once();
+  expect(made).toHaveLength(1);
+  expect(made[0].title).toMatch(/^TK-1: /);
+  expect(await read(await send("TK-1"))).toEqual({ url: "https://github.com/o/r/issues/1", again: true });
+  // The second one is made, then the connection breaks. It is looked for, not made again.
+  breakAfter = true;
+  await send("TK-2");
+  await r.once();
+  expect(made).toHaveLength(2);
+  const space = s.me.space, db = s.h.env.DB;
+  await sweep(db, space, Date.now() + 11 * 60000);
+  expect(String(s.h.db.prepare("SELECT status FROM steps WHERE action='send-ticket' ORDER BY rowid DESC LIMIT 1").get()!.status)).toBe("unknown");
+  breakAfter = false;
+  await r.recover();
+  expect(made).toHaveLength(2);
+  const exports = (await read(await s.web.go("jobs"))).exports;
+  expect(exports.map((e: any) => [e.ticket, e.url])).toEqual([["TK-1", "https://github.com/o/r/issues/1"], ["TK-2", "https://github.com/o/r/issues/2"]]);
+  // A ticket that was sent is not queued again.
+  const { job } = await read(await send("TK-1", "team"));
+  expect(job).toBeUndefined();
+  for (const actor of ["client", "owner", "runner", "agent:triage"] as const) expect(allowed(actor, "send-ticket"), actor).toBe(false);
+  expect(allowed("runner", "exported")).toBe(true);
 });

@@ -14,12 +14,14 @@ export const event = z.discriminatedUnion("type", [
 export type Event = z.infer<typeof event>;
 export type EventType = Event["type"];
 export const eventTypes = event.options.map((o) => o.shape.type.value) as EventType[];
-/** A ticket as the person approved it. `path` only when the project's owner allows it. */
+/**
+ * A ticket as the person approved it. No finding title: a tracker can be public, and the
+ * title of a problem not yet fixed says how to use it. `path` only when the owner allows it.
+ */
 export type Ticket = {
   ticket: string;
   finding: string;
   level: string;
-  title: string;
   action: string;
   check: string;
   owner: string;
@@ -39,4 +41,4 @@ export type Connector = {
   };
 };
 /** What a connector is made with. `send` is replaced in tests. */
-export type Options = { token?: string; target?: string; send?: typeof fetch };
+export type Options = { token?: string; target?: string; config?: Record<string, string | boolean>; send?: typeof fetch };

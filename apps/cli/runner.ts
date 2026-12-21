@@ -159,6 +159,7 @@ export async function runner([cmd, ...args]: string[]): Promise<unknown> {
       more = await boss.once();
       if (Date.now() - looked > 5 * 60000) {
         looked = Date.now();
+        await boss.announce();
         await boss.watch();
         await boss.patrol(halt.signal);
       }

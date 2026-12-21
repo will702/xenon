@@ -7,7 +7,7 @@ import { clean, redactCode } from "../../packages/reports/index.ts";
 import { sha256 } from "../../packages/shared/seal.ts";
 import { site, type Space } from "./account.ts";
 import { isHost } from "../../packages/providers/address.ts";
-import { infraOn, jobsOn, sitesOn } from "./jobs.ts";
+import { infraOn, jobsOn, sitesOn, trackerHost, type Tracker } from "./jobs.ts";
 import { change } from "./space.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
 import type { Env } from "./index.ts";
@@ -131,12 +131,22 @@ runner.post("/:step", async (c) => {
     }
     return c.json({ job });
   }
+  if (step === "trackers") {
+    const { trackers } = z.object({
+      trackers: z.array(z.object({
+        name: z.string().regex(/^[\w.-]{1,40}$/), kind: z.enum(["issues", "jira", "linear"]),
+        host: z.string().max(253), sharePath: z.boolean(),
+      })).max(20),
+    }).parse(body);
+    await db.prepare("UPDATE runners SET trackers=? WHERE id=?").bind(JSON.stringify(trackers), me.id).run();
+    return c.json({ ok: true });
+  }
   if (step === "claim") return c.json({ step: (await claim(db, me.space, me.id, lease, now)) ?? null });
   if (step === "unknown") {
     await sweep(db, me.space, now);
     const { results } = await db
       .prepare(
-        "SELECT s.job,s.n,s.action,s.plan,s.base,s.target,j.repository FROM steps s JOIN jobs j ON j.id=s.job WHERE s.space=? AND s.status='unknown' AND " + mine,
+        "SELECT s.job,s.n,s.action,s.plan,s.base,s.target,j.repository,j.created FROM steps s JOIN jobs j ON j.id=s.job WHERE s.space=? AND s.status='unknown' AND " + mine,
       )
       .bind(me.space, me.id)
       .all();
@@ -293,13 +303,26 @@ runner.post("/:step", async (c) => {
     return c.json({ fixes: results });
   }
   const { job, n } = at.parse(body);
+  /** Where a sent ticket landed, if it is a URL of its kind of tracker. */
+  const exported = async (j: string, n: number, url: string) => {
+    const step = await db.prepare("SELECT plan FROM steps WHERE job=? AND n=? AND space=? AND action='send-ticket'").bind(j, n, me.space).first<{ plan: string }>();
+    const plan = step && (JSON.parse(step.plan) as { tracker: string; ticket: string });
+    const known = await db.prepare("SELECT trackers FROM runners WHERE id=?").bind(me.id).first<{ trackers: string | null }>();
+    const kind = (JSON.parse(known?.trackers ?? "[]") as Tracker[]).find((t) => t.name === plan?.tracker)?.kind;
+    if (!plan || !kind || !trackerHost(kind, url)) throw refuse("That is not an address of this tracker.");
+    await db
+      .prepare("INSERT OR IGNORE INTO exports(space,ticket,tracker,url,job,created) VALUES(?,?,?,?,?,?)")
+      .bind(me.space, plan.ticket, plan.tracker, url, j, now)
+      .run();
+  };
   if (step === "settle") {
-    const input = z.object({ happened: z.boolean(), evidence: z.string().max(2000) }).parse(body);
+    const input = z.object({ happened: z.boolean(), evidence: z.string().max(2000), url: z.string().url().max(500).optional() }).parse(body);
     const own = await db
       .prepare("SELECT 1 FROM jobs j WHERE j.id=? AND j.space=? AND " + mine)
       .bind(job, me.space, me.id)
       .first();
     if (!own) throw refuse("Another runner asked for that job.", 403);
+    if (input.happened && input.url) await exported(job, n, input.url);
     return c.json({ ok: await settle(db, { job, n, space: me.space }, input.happened, input.evidence) });
   }
   const held = await db
@@ -322,6 +345,11 @@ runner.post("/:step", async (c) => {
   }
   if (step === "authorize")
     return c.json({ ok: await authorize(db, held, me.id, z.object({ live }).parse(body).live, now) });
+  if (step === "exported") {
+    if (held.action !== "send-ticket") throw refuse("That step sends no ticket.");
+    await exported(job, n, z.object({ url: z.string().url().max(500) }).parse(body).url);
+    return c.json({ ok: true });
+  }
   if (step === "finish") {
     const input = z.object({ ok: z.boolean(), output: z.string().max(20000) }).parse(body);
     return c.json({ ok: await finish(db, held, me.id, input, now) });

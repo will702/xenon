@@ -36,10 +36,17 @@ it("calls services only over HTTPS, without redirects, and says nothing of the a
   const later = new Date(Date.now() + 120000).toUTCString();
   expect((await http({ service: "T", url: "https://a.example/", send: service(() => ({ status: 429, headers: { "retry-after": later } })).send }).catch((e) => e)).retryAfter).toBeGreaterThan(100);
 });
+/** What each connector needs to be made; the token is in every one, so a leak would show. */
+const made: Record<string, { target?: string; config?: Record<string, string | boolean>; token: string }> = {
+  issues: { target: "owner/repo", token },
+  jira: { target: "https://acme.atlassian.net", config: { project: "SEC" }, token: "me@example.com:" + token },
+  linear: { target: "team-0123", token },
+};
 /** The contract, for every registered connector. */
 for (const [name, make] of Object.entries(connectors)) {
+  const base = made[name] ?? { target: "owner/repo", token };
   it(`${name}: keeps to the contract`, async () => {
-    const c = make({ token, target: "owner/repo", send: service(() => ({ status: 500 })).send });
+    const c = make({ ...base, send: service(() => ({ status: 500 })).send });
     expect(c.pull || c.message || c.ticket, name + " does nothing").toBeTruthy();
     if (c.message)
       for (const e of examples) {
@@ -48,11 +55,11 @@ for (const [name, make] of Object.entries(connectors)) {
         expect(body).not.toContain(token);
       }
     for (const answer of failures(token)) {
-      const broken = make({ token, target: "owner/repo", send: service(() => answer).send });
+      const broken = make({ ...base, send: service(() => answer).send });
       const tries = [
         broken.pull?.({ repository: "owner/repo", token }),
         broken.ticket?.find("xenon-marker"),
-        broken.ticket?.create({ ticket: "TK-1", finding: "XE-101", level: "error", title: "t", action: "a", check: "c", owner: "o", link: "https://xenon.example/" }, "xenon-marker"),
+        broken.ticket?.create({ ticket: "TK-1", finding: "XE-101", level: "error", action: "a", check: "c", owner: "o", link: "https://xenon.example/" }, "xenon-marker"),
       ].filter(Boolean);
       for (const t of tries) {
         const error = await t!.then(() => undefined, (e: Error) => e);

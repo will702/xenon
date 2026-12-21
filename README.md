@@ -229,7 +229,7 @@ DOMAIN=xenon.contoh.id docker compose --profile https up -d --build
 | `RATE_LIMIT`, `RATE_PERIOD` | `30`, `60` | Batas POST per IP per periode (detik) |
 | `RUNNER_RATE_LIMIT` | `300` | Batas terpisah untuk `/api/runner/*`, karena runner menghubungi server setiap beberapa detik dari IP yang biasanya sama dengan peramban pemiliknya. Di Cloudflare: binding `RUNNER_LIMIT` |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | kosong | Satu kunci Gemini untuk seluruh server |
-| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`) |
+| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`), `tickets` mengirim tiket yang disetujui ke pelacak lewat runner (perlu `jobs`) |
 | `XENON_SECRET` | kosong | Mengenkripsi kunci pengguna di kuki, minimal 32 karakter. Tanpa ini `providers` tetap mati. Menggantinya membuat kunci tersimpan tidak bisa dibuka lagi |
 | `XENON_ORIGIN` | kosong, atau `https://DOMAIN` | Alamat persis situs, wajib untuk `accounts` dan semua fitur di atasnya. Bila kosong dan `DOMAIN` diisi, server memakai `https://DOMAIN`. Server memberi peringatan saat mulai bila `accounts` aktif tanpa alamat ini. Di komputer sendiri pakai `http://localhost:8787`, bukan `127.0.0.1` |
 
@@ -371,6 +371,20 @@ Model hanya mengusulkan. Xenon sendiri yang memeriksa sebelum membuat commit di 
 Mengubah tes lama, membungkam aturan, atau mengubah konfigurasi pemeriksaan dan build ditolak. Berkas tempat temuan berada harus ikut berubah. Setelah tiga kali gagal, pekerjaan berhenti dan alasannya dilaporkan. Bila tidak ada tes atau pemindai yang bisa membuktikan perbaikan, statusnya hanya *patched*, bukan *test-verified*. Usulan positif palsu menunggu keputusan Anda di **Connect**.
 
 Untuk remote `https://github.com/`, runner lalu meminta satu persetujuan untuk push dan pull request sekaligus. Tokennya perlu izin *Contents* dan *Pull requests: write*. Dengan `"automaticPr": true`, pull request dibuka tanpa bertanya, tetapi hanya untuk perbaikan *test-verified* yang cuma mengubah berkas temuan itu dan menambah tes baru. Ingat bahwa push sebuah cabang bisa menjalankan CI Anda dengan kode tersebut sebelum ada yang meninjaunya. Bila permintaan terputus, ulangi dengan `runner pr toko xenon/xe-101`. Cabang tujuan diatur lewat `"into"`, bawaannya `main`. Batas satu pekerjaan: 45 menit, 60 permintaan, 2 juta token dan 3 dolar.
+
+### Mengirim tiket ke pelacak
+
+Perlu `XENON_FEATURES=accounts,jobs,tickets`. Tulis pelacak di proyek dalam `projects.json`. Tokennya tetap di komputer runner, disebut lewat nama variabel lingkungan:
+
+```json
+"trackers": {
+  "tim": { "kind": "issues", "target": "org/repo", "token": "XENON_ISSUES_TOKEN" },
+  "jira": { "kind": "jira", "target": "https://nama.atlassian.net", "project": "SEC", "issueType": "Task", "token": "XENON_JIRA_TOKEN" },
+  "linear": { "kind": "linear", "target": "<team-id>", "token": "XENON_LINEAR_KEY" }
+}
+```
+
+Token Jira ditulis sebagai `email:api-token`. Selama `runner start` berjalan, tiket yang disetujui mendapat tombol **Send to tracker**; menyetujui temuan tidak mengirim apa pun dengan sendirinya. Isi tiket: tindakan, cara memeriksa, pemilik, ID dan tingkat temuan, serta tautan ke Xenon. Judul temuan tidak ikut, dan path berkas hanya bila `"sharePath": true`. Repositori GitHub publik ditolak kecuali `"allowPublic": true`, karena siapa pun bisa membaca masalah yang belum diperbaiki. Satu tiket hanya punya satu salinan per pelacak: runner mencari penanda di pelacak dulu, dan bila koneksi putus setelah tiket dibuat, ia mencarinya lagi alih-alih membuat yang kedua. Menutup tiket di pelacak tidak menutupnya di Xenon.
 
 ### Memeriksa situs produksi
 

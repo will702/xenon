@@ -4,6 +4,7 @@ import { verifyAuthenticationResponse } from "@simplewebauthn/server";
 import { approvalChallenge, approvalText, readApproval, type Approval } from "../jobs/approval.ts";
 import { sha256 } from "../shared/seal.ts";
 import type { Step } from "../jobs/index.ts";
+import { connectors } from "../connectors/index.ts";
 import { z } from "zod";
 import { gate, gateFor } from "../policy/index.ts";
 import type { Fix } from "../agent/fix.ts";
@@ -110,6 +111,8 @@ export function supervisor(o: {
   env?: NodeJS.ProcessEnv;
   open?: typeof openSandbox;
   log?: (line: string) => void;
+  /** How trackers are reached; replaced in tests. */
+  send?: typeof fetch;
 }) {
   const { me, call, home } = o;
   const log = o.log ?? (() => {});
@@ -122,6 +125,23 @@ export function supervisor(o: {
     if (!found) throw Error("No project on this runner pushes to that remote.");
     return found;
   };
+  /** Trackers come only from projects.json; the server can only name one of them. */
+  const trackerOf = (name: string) => {
+    for (const p of Object.values(o.projects)) if (Object.hasOwn(p.trackers ?? {}, name)) return p.trackers[name];
+    throw Error("No project on this runner has a tracker called " + name.slice(0, 40) + ".");
+  };
+  const ticketsTo = (name: string) => {
+    const t = trackerOf(name);
+    const token = (o.env ?? process.env)[t.token];
+    if (!token) throw Error("Set " + t.token + " for the tracker " + name + ".");
+    return connectors[t.kind]({ token, target: t.target, config: { project: t.project ?? "", issueType: t.issueType ?? "Task", allowPublic: t.allowPublic }, send: o.send }).ticket!;
+  };
+  const ticketPlan = z.object({
+    tracker: z.string(), ticket: z.string().regex(/^TK-\d+$/), finding: z.string().max(20), level: z.string().max(20),
+    action: z.string().max(450), check: z.string().max(450), owner: z.string().max(60), link: z.string().max(300), path: z.string().max(200).optional(),
+  });
+  /** Hashed, so the tracker never sees the workspace's ID. */
+  const markerOf = async (plan: { ticket: string; tracker: string }) => "xenon-" + (await sha256([me.space, plan.ticket, plan.tracker].join(":"))).slice(0, 24);
   const patrolled = new Map<string, number>(),
     hurried = new Set<string>();
   /** Where this machine keeps the commit at which a probe last showed its problem. */
@@ -384,6 +404,16 @@ export function supervisor(o: {
             await call("settle", { job: s.job, n: s.n, happened: !made.pending, evidence: made.pending ? "The same plan is still open" : "The code and what is there agree" });
             continue;
           }
+          if (s.action === "send-ticket") {
+            const plan = ticketPlan.parse(JSON.parse(s.plan));
+            const found = await ticketsTo(plan.tracker).find(await markerOf(plan));
+            if (found) await call("settle", { job: s.job, n: s.n, happened: true, evidence: "The ticket is there: " + found.url, url: found.url });
+            // A tracker's search can lag behind a create; not finding it at once proves nothing.
+            else if (Date.now() - ((s as { created?: number }).created ?? 0) > 15 * 60000)
+              await call("settle", { job: s.job, n: s.n, happened: false, evidence: "No ticket with its marker after 15 minutes." });
+            else log("A ticket for job " + s.job + " is not found yet. It is looked for again later.");
+            continue;
+          }
           if (s.action !== "push" && s.action !== "open-pr") continue;
           const plan = readPlan(s.plan);
           const project = known(plan.remote),
@@ -626,6 +656,37 @@ export function supervisor(o: {
         clearInterval(keep);
       }
     },
+    /** Tell the server which trackers this runner can send to, so the web can offer them. */
+    async announce() {
+      const trackers = Object.values(o.projects).flatMap((p) =>
+        Object.entries(p.trackers ?? {}).map(([name, t]) => ({
+          name, kind: t.kind, sharePath: t.sharePath,
+          host: t.kind === "issues" ? "github.com" : t.kind === "linear" ? "linear.app" : (URL.canParse(t.target) ? new URL(t.target).host : ""),
+        })),
+      );
+      await call("trackers", { trackers });
+    },
+    /** Look for the ticket first, then create it. One copy, whatever broke off before. */
+    async sendTicket(step: Step) {
+      const plan = ticketPlan.parse(JSON.parse(step.plan));
+      const t = trackerOf(plan.tracker),
+        tickets = ticketsTo(plan.tracker),
+        marker = await markerOf(plan);
+      let url = (await tickets.find(marker))?.url;
+      if (!url) {
+        const ticket = { ...plan, ...(t.sharePath ? {} : { path: undefined }) };
+        try {
+          url = (await tickets.create(ticket, marker)).url;
+        } catch (e) {
+          // A clear refusal did not create anything. Anything else may have: look again later.
+          const status = (e as { status?: number }).status;
+          if (status && status >= 400 && status < 500) throw e;
+          throw new Unclear("The ticket may or may not have been made. It is looked for again later, not sent twice.");
+        }
+      }
+      await call("exported", { job: step.job, n: step.n, url });
+      return "Sent " + plan.ticket + " to " + plan.tracker + ": " + url;
+    },
     /** Take one step, if there is one. Returns false when there was nothing to do. */
     async once() {
       const { step } = (await call("claim", {})) as { step: Step | null };
@@ -634,6 +695,7 @@ export function supervisor(o: {
       try {
         if (step.action === "change-infrastructure" && isInfra(step.plan)) result = { ok: true, output: await change(step) };
         else if (step.action === "check-site") result = { ok: true, output: await this.checkNow(step) };
+        else if (step.action === "send-ticket") result = { ok: true, output: await this.sendTicket(step) };
         else if (step.action !== "push" && step.action !== "open-pr") throw Error("This runner does not do that.");
         else result = { ok: true, output: await act(step) };
       } catch (e) {

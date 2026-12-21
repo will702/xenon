@@ -35,6 +35,22 @@ export const project = z.strictObject({
   into: z.string().regex(/^[\w][\w./-]{0,200}$/).default("main"),
   /** Infrastructure kept as Terraform files in this repository. */
   infra: infra.optional(),
+  /** Where approved tickets may be sent. The token is the name of an environment variable, never the token. */
+  trackers: z.record(
+    z.string().regex(/^[\w.-]{1,40}$/, "Name a tracker with letters, digits, dots and dashes"),
+    z.strictObject({
+      kind: z.enum(["issues", "jira", "linear"]),
+      /** owner/repo for issues, https://name.atlassian.net for Jira, the team ID for Linear. */
+      target: z.string().min(1).max(200),
+      token: z.string().regex(/^[A-Z][A-Z0-9_]{1,60}$/, "Name the environment variable that holds the token"),
+      project: z.string().optional(),
+      issueType: z.string().optional(),
+      /** Put the file path in the ticket. Off: a tracker can be read by more people than the code. */
+      sharePath: z.boolean().default(false),
+      /** Allow a public GitHub repository, where anyone can read open problems. */
+      allowPublic: z.boolean().default(false),
+    }),
+  ).refine((all) => Object.keys(all).length <= 10, "At most 10 trackers").default({}),
   /** The production site. Only this exact host is ever checked. */
   site: z.strictObject({
     host: z.string().refine(isHost, "Give a public host name, like shop.example.com"),

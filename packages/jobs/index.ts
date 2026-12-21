@@ -19,9 +19,9 @@ export const most = { jobs: 3, tries: 3 };
 const open = "('queued','running','unknown')";
 const held = "job=? AND n=? AND holder=? AND status='running' AND lease>?";
 const privileged = (action: string) => gate(action) !== "auto";
-/** Site checks only read, and are bounded by one open check per site. They do not
- * count towards `most.jobs`, so they never hold up a pull request. */
-const counted = "kind<>'check-site'";
+/** Site checks and ticket sends are bounded otherwise (one per site; one per ticket and
+ * tracker). They do not count towards `most.jobs`, so they never hold up a pull request. */
+const counted = "kind NOT IN ('check-site','send-ticket')";
 /**
  * Returns the job's ID, or undefined when the workspace already has enough open jobs,
  * or, with `alone`, already has an open job of this kind with the same first plan.
@@ -45,7 +45,7 @@ export async function create(
       )
       .bind(
         id, space, job.kind, job.repository, job.domain, job.environment, now, now + job.ms, job.runner ?? null,
-        job.kind === "check-site" ? 1 : 0, space, most.jobs,
+        job.kind === "check-site" || job.kind === "send-ticket" ? 1 : 0, space, most.jobs,
         job.alone ? 0 : 1, space, job.kind, job.steps[0]?.plan ?? "",
       ),
     ...(await Promise.all(

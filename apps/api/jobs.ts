@@ -14,6 +14,9 @@ import { clean } from "../../packages/reports/index.ts";
 import { sha256 } from "../../packages/shared/seal.ts";
 import { check, demand, locate, signed, site } from "./account.ts";
 import { change } from "./space.ts";
+import type { State } from "../../packages/shared/state.ts";
+/** As a runner reports them. */
+export type Tracker = { name: string; kind: "issues" | "jira" | "linear"; host: string; sharePath: boolean };
 import type { Env } from "./index.ts";
 /** An approval must be used this soon after it was asked for. */
 const life = 15 * 60000;
@@ -51,6 +54,19 @@ export const jobsOn = (env: Env) =>
 /** Production checks need a runner, so they also need jobs. */
 export const sitesOn = (env: Env) =>
   jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "sites");
+/** Sending approved tickets to a tracker, through a runner. */
+export const ticketsOn = (env: Env) =>
+  jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "tickets");
+/** A ticket's URL is shown as a link only on the host its kind of tracker lives on. */
+export const trackerHost = (kind: string, url: string) => {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:" || u.port || u.username) return false;
+    return kind === "issues" ? u.host === "github.com" : kind === "jira" ? /^[\w-]+\.atlassian\.net$/.test(u.host) : kind === "linear" ? u.host === "linear.app" : false;
+  } catch {
+    return false;
+  }
+};
 export const infraOn = (env: Env) =>
   jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "infra");
 export const jobs = new Hono<{ Bindings: Env }>();
@@ -94,7 +110,7 @@ jobs.all("/:step?", async (c) => {
       .bind(row.id, JSON.stringify(list.results.map((j) => j.id)))
       .all<{ job: string; action: string }>();
     const runners = await db
-      .prepare("SELECT id,name,created,seen FROM runners WHERE space=? ORDER BY created")
+      .prepare("SELECT id,name,created,seen,trackers FROM runners WHERE space=? ORDER BY created")
       .bind(row.id)
       .all();
     const fixes = await db
@@ -111,9 +127,14 @@ jobs.all("/:step?", async (c) => {
         .prepare("SELECT host,token,enabled,verified,how,checked,live,results,runner FROM sites WHERE space=? ORDER BY created")
         .bind(row.id)
         .all<{ results: string | null }>());
+    const tickets = ticketsOn(c.env);
+    const exports = tickets
+      ? (await db.prepare("SELECT ticket,tracker,url,created FROM exports WHERE space=? ORDER BY created").bind(row.id).all()).results
+      : undefined;
     return c.json({
       version: row.version,
       infra: infraOn(c.env),
+      ...(tickets ? { exports } : {}),
       ...(sites ? { sites: sites.results.map((s) => ({ ...s, results: s.results ? JSON.parse(s.results) : [] })) } : {}),
       fixes: fixes.results.map((f) => ({ ...f, states: proofs.results.filter((p) => p.fix === f.id) })),
       runners: runners.results,
@@ -231,6 +252,37 @@ jobs.all("/:step?", async (c) => {
     const after = job ? undefined : await again();
     if (!job && !after) throw refuse("This check could not be started. Try again.", 409);
     return c.json({ job: job ?? after!.id, status: job ? "queued" : after!.status, again: !job, runner });
+  }
+  if (step === "send-ticket") {
+    if (!ticketsOn(c.env)) throw refuse("This server sends no tickets.");
+    const input = z.object({ ticket: z.string().regex(/^TK-\d{1,6}$/), tracker: z.string().regex(/^[\w.-]{1,40}$/) }).parse(body);
+    const t = (JSON.parse(row.data) as State).tickets.find((x) => x.ticket === input.ticket);
+    if (!t) throw refuse("That ticket does not exist.");
+    const sent = await db.prepare("SELECT url FROM exports WHERE space=? AND ticket=? AND tracker=?").bind(row.id, t.ticket, input.tracker).first<{ url: string }>();
+    if (sent) return c.json({ url: sent.url, again: true });
+    // Only a runner whose projects.json names this tracker can send to it.
+    const runners = (await db.prepare("SELECT id,trackers FROM runners WHERE space=? AND trackers IS NOT NULL ORDER BY seen DESC").bind(row.id).all<{ id: string; trackers: string }>()).results;
+    const holder = runners
+      .map((r) => ({ id: r.id, tracker: (JSON.parse(r.trackers) as Tracker[]).find((x) => x.name === input.tracker) }))
+      .find((r) => r.tracker);
+    if (!holder?.tracker) throw refuse("No runner knows a tracker called " + input.tracker + ". Add it to projects.json and restart the runner.", 409);
+    // The ticket exactly as it is shown before sending. The path only where the owner allows it.
+    const plan = JSON.stringify({
+      tracker: input.tracker, ticket: t.ticket, finding: t.finding.id, level: t.finding.level,
+      action: t.action, check: t.check, owner: t.owner,
+      link: (c.env.XENON_ORIGIN ?? "") + "/",
+      ...(holder.tracker.sharePath ? { path: t.finding.path } : {}),
+    });
+    const job = await create(db, row.id, {
+      kind: "send-ticket", repository: "", domain: holder.tracker.host, environment: "",
+      steps: [{ action: "send-ticket", plan }], ms: 86400000, runner: holder.id, alone: true,
+    }, now);
+    const open = job ?? (await db
+      .prepare("SELECT j.id FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0 WHERE j.space=? AND j.kind='send-ticket' AND j.status IN ('queued','running','unknown') AND s.plan=?")
+      .bind(row.id, plan)
+      .first<{ id: string }>())?.id;
+    if (!open) throw refuse("The ticket could not be queued. Try again.", 409);
+    return c.json({ job: open, again: !job, plan });
   }
   if (step === "approve-options") {
     const input = z
