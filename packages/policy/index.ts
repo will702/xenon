@@ -22,7 +22,7 @@ const code = new Map([
 const fixing = [...code.keys()].filter((t) => t !== "git_commit");
 const rules: Record<Actor, ReadonlySet<string>> = {
   owner: new Set([...own, "register"]),
-  account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress"]),
+  account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress", "hooks", "hook-add", "hook-test", "hook-switch", "hook-drop"]),
   client: new Set(work),
   "agent:triage": new Set([...read, "propose", "defer", "finish"]),
   "agent:verify": new Set([...read, "compare_reports", "verify"]),

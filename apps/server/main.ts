@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { app, purge, type Env } from "../api/index.ts";
 import { checkpoint } from "../api/checkpoint.ts";
+import { deliver } from "../api/events.ts";
 import { folder, limiter, migrate, pinnedFetch, sqlite } from "./bindings.ts";
 
 const port = Number(process.env.PORT ?? 8787);
@@ -128,6 +129,8 @@ const hourly = () => {
 };
 hourly();
 const timer = setInterval(hourly, 60 * 60 * 1000);
+// Webhook deliveries that failed are tried again on their own schedule; this only looks often enough.
+const retry = setInterval(() => void deliver(env, { limit: 100 }).catch((e) => console.error("pengiriman gagal", e)), 60 * 1000);
 
 const server = serve({ fetch: root.fetch, port, hostname: host }, (info) =>
   console.log(
@@ -137,6 +140,7 @@ const server = serve({ fetch: root.fetch, port, hostname: host }, (info) =>
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
     clearInterval(timer);
+    clearInterval(retry);
     server.close(() => {
       db.close();
       process.exit(0);

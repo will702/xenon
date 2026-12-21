@@ -2,7 +2,7 @@
   "name": "xenon",
   "main": "apps/api/index.ts",
   "compatibility_date": "2026-10-01",
-  "triggers": { "crons": ["17 3 * * *"] },
+  "triggers": { "crons": ["17 3 * * *", "*/5 * * * *"] },
   "assets": { "directory": "dist", "run_worker_first": ["/api/*"] },
   "ratelimits": [
     {

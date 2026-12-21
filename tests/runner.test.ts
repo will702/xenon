@@ -7,6 +7,8 @@ import { approvalChallenge, approvalText, readApproval } from "../packages/jobs/
 import { claim, create, most, sweep } from "../packages/jobs/index.ts";
 import { allowed } from "../packages/policy/index.ts";
 import { limiter } from "../apps/server/bindings.ts";
+import { deliver } from "../apps/api/events.ts";
+import { service } from "./services.ts";
 import type { Fix } from "../packages/agent/fix.ts";
 import { github, type Pull } from "../packages/runner/github.ts";
 import { pullText } from "../packages/runner/pull.ts";
@@ -20,7 +22,7 @@ import { harness, jar } from "./harness.ts";
 import { passkey } from "./passkey.ts";
 import { site as fakeSite } from "./site.ts";
 const origin = "http://localhost";
-const on = { XENON_FEATURES: "accounts,jobs,sites,infra", XENON_ORIGIN: origin };
+const on = { XENON_FEATURES: "accounts,jobs,sites,infra,webhooks", XENON_ORIGIN: origin, XENON_SECRET: "s".repeat(40) };
 const read = async (res: Response) => (await res.json()) as any;
 const tops: string[] = [];
 afterEach(() => tops.splice(0).forEach((t) => rmSync(t, { recursive: true, force: true })));
@@ -1135,6 +1137,35 @@ it("keeps results so far only while the proof holds, and clears them when stoppe
     const n = changes();
     await t.s.web.go("jobs/site-progress");
     expect(changes()).toBe(n);
+  } finally {
+    t.site.close();
+  }
+});
+
+/** B5: what the runner reports becomes events, and only new site problems do. */
+it("raises events for new site problems, approvals that wait, and fix states", async () => {
+  const t = await probing();
+  try {
+    const out = service(() => ({ status: 204 }));
+    Object.assign(t.s.h.env, { EGRESS: (u: string, i: RequestInit) => out.send(u, i) });
+    expect((await t.s.web.go("hooks/add", { kind: "webhook", url: "https://hooks.example.com/x", events: ["site.problem", "approval.waiting", "fix.state"] })).status).toBe(200);
+    const sent = async () => {
+      await new Promise((done) => setTimeout(done, 100));
+      await deliver(t.s.h.env as never);
+      return out.seen.splice(0).map((r) => JSON.parse(r.body));
+    };
+    const { results } = await t.r.check("shop");
+    const problems = (await sent()).filter((e) => e.type === "site.problem");
+    expect(problems.map((e) => e.check).sort()).toEqual(results.filter((r) => r.ok === false).map((r) => r.check).slice(0, 10).sort());
+    expect(problems.every((e) => e.host === "shop.example.com" && Object.keys(e).sort().join() === "check,created,host,id,link,type")).toBe(true);
+    // The same problems again are not news.
+    await t.r.check("shop");
+    expect((await sent()).filter((e) => e.type === "site.problem")).toEqual([]);
+    const { job } = await t.r.propose("shop", "xenon/f", "open-pr");
+    expect(await sent()).toEqual([expect.objectContaining({ type: "approval.waiting", job, action: "open-pr" })]);
+    await t.s.approve(job!);
+    await t.r.once();
+    expect((await sent()).map((e) => [e.type, e.finding, e.state])).toEqual([["fix.state", expect.stringMatching(/^XE-/), "proposed"]]);
   } finally {
     t.site.close();
   }

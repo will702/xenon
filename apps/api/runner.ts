@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { allowed } from "../../packages/policy/index.ts";
+import { allowed, gate } from "../../packages/policy/index.ts";
 import { authorize, claim, create, finish, prepare, renew, settle, sweep, type Step } from "../../packages/jobs/index.ts";
 import { clean, redactCode } from "../../packages/reports/index.ts";
 import { sha256 } from "../../packages/shared/seal.ts";
@@ -9,6 +9,7 @@ import { site, type Space } from "./account.ts";
 import { isHost } from "../../packages/providers/address.ts";
 import { infraOn, jobsOn, sitesOn } from "./jobs.ts";
 import { change } from "./space.ts";
+import { deliver, raise, soon, type Raised } from "./events.ts";
 import type { Env } from "./index.ts";
 /** Longer than a push may take. After it, the step becomes unknown. */
 const lease = 10 * 60000;
@@ -121,6 +122,13 @@ runner.post("/:step", async (c) => {
     }, now);
     if (!job) throw refuse("This workspace has too many open jobs.", 409);
     await prepare(db, { job, n: 0, space: me.space }, p);
+    if (gate(p.action) !== "auto") {
+      const waiting = raise(c.env, db, me.space, [{ type: "approval.waiting", job, action: p.action }], { sql: "EXISTS(SELECT 1 FROM jobs WHERE id=?)", binds: [job] });
+      if (waiting.length) {
+        await db.batch(waiting);
+        soon(c, deliver(c.env, { space: me.space }));
+      }
+    }
     return c.json({ job });
   }
   if (step === "claim") return c.json({ step: (await claim(db, me.space, me.id, lease, now)) ?? null });
@@ -134,17 +142,22 @@ runner.post("/:step", async (c) => {
       .all();
     return c.json({ steps: results });
   }
-  const log = async (event: string, evidence: string, then: D1PreparedStatement[], known?: () => Promise<unknown>) => {
+  const log = async (event: string, evidence: string, then: D1PreparedStatement[], known?: () => Promise<unknown>, raised: Raised[] = []) => {
     // Other writers may be quicker. The runner only adds facts, so trying again is safe.
     for (let i = 0; i < 5; i++) {
       const row = (await db.prepare("SELECT * FROM spaces WHERE id=?").bind(me.space).first<Space>())!;
       // Asked after reading the version, so two runs cannot both add the same fact.
       if (known && (await known())) return;
+      const changed = await change(db, row, { json: row.data, event, actor: "runner", evidence });
       const [done] = await db.batch([
-        await change(db, row, { json: row.data, event, actor: "runner", evidence }),
+        changed,
         ...then,
+        ...raise(c.env, db, me.space, raised, { sql: "EXISTS(SELECT 1 FROM spaces WHERE id=? AND head=?)", binds: [me.space, changed.head] }),
       ]);
-      if (done.meta.changes) return;
+      if (done.meta.changes) {
+        if (raised.length) soon(c, deliver(c.env, { space: me.space }));
+        return;
+      }
     }
     throw refuse("This workspace is busy. Try again.", 409);
   };
@@ -181,6 +194,8 @@ runner.post("/:step", async (c) => {
         ...(done ? [prove(id, "patched", f.commit!, evidence, hash)] : []),
         ...(f.state === "test-verified" ? [prove(id, "test-verified", f.commit!, evidence, hash)] : []),
       ],
+      undefined,
+      [{ type: "fix.state", finding: f.finding, state: f.state }],
     );
     return c.json({ fix: id });
   }
@@ -199,7 +214,9 @@ runner.post("/:step", async (c) => {
     if ((r.state === "deployed" || r.state === "production-verified") && !(await checkable(r.host ?? "")))
       throw refuse("That site is not proven, or its checks are off.", 403);
     const hash = await sha256(JSON.stringify([r.fix, r.state, r.commit, r.evidence]));
-    await log(`Fix ${r.state} · ${clean(known.finding)} · commit ${r.commit}`, hash, [prove(r.fix, r.state, r.commit, r.evidence, hash)], again);
+    await log(`Fix ${r.state} · ${clean(known.finding)} · commit ${r.commit}`, hash, [prove(r.fix, r.state, r.commit, r.evidence, hash)], again, [
+      { type: "fix.state", finding: known.finding, state: r.state },
+    ]);
     return c.json({ ok: true });
   }
   if (step === "landed") {
@@ -252,10 +269,16 @@ runner.post("/:step", async (c) => {
     if (!(await checkable(r.host))) throw refuse("That site is not proven, or its checks are off.", 403);
     const results = JSON.stringify(r.results),
       wrong = r.results.filter((x) => x.ok === false).length;
+    // Only problems that the last report did not have, so a daily check does not repeat itself.
+    const before = await db.prepare("SELECT results FROM sites WHERE space=? AND host=?").bind(me.space, r.host).first<{ results: string | null }>();
+    const had = new Set((JSON.parse(before?.results ?? "[]") as { check: string; ok: boolean | null }[]).filter((x) => x.ok === false).map((x) => x.check));
+    const fresh = r.results.filter((x) => x.ok === false && !had.has(x.check)).slice(0, 10);
     await log(
       ["Site checked", r.host, r.live ? "commit " + r.live : "commit unknown", wrong + (wrong === 1 ? " problem" : " problems")].join(" · "),
       await sha256(JSON.stringify([r.host, now, r.live ?? null, results])),
       [db.prepare("UPDATE sites SET checked=?,live=?,results=?,progress=NULL WHERE space=? AND host=?").bind(now, r.live ?? null, results, me.space, r.host)],
+      undefined,
+      fresh.map((x) => ({ type: "site.problem" as const, host: r.host, check: x.check })),
     );
     return c.json({ ok: true });
   }

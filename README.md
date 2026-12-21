@@ -229,7 +229,7 @@ DOMAIN=xenon.contoh.id docker compose --profile https up -d --build
 | `RATE_LIMIT`, `RATE_PERIOD` | `30`, `60` | Batas POST per IP per periode (detik) |
 | `RUNNER_RATE_LIMIT` | `300` | Batas terpisah untuk `/api/runner/*`, karena runner menghubungi server setiap beberapa detik dari IP yang biasanya sama dengan peramban pemiliknya. Di Cloudflare: binding `RUNNER_LIMIT` |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | kosong | Satu kunci Gemini untuk seluruh server |
-| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`) |
+| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`) |
 | `XENON_SECRET` | kosong | Mengenkripsi kunci pengguna di kuki, minimal 32 karakter. Tanpa ini `providers` tetap mati. Menggantinya membuat kunci tersimpan tidak bisa dibuka lagi |
 | `XENON_ORIGIN` | kosong, atau `https://DOMAIN` | Alamat persis situs, wajib untuk `accounts` dan semua fitur di atasnya. Bila kosong dan `DOMAIN` diisi, server memakai `https://DOMAIN`. Server memberi peringatan saat mulai bila `accounts` aktif tanpa alamat ini. Di komputer sendiri pakai `http://localhost:8787`, bukan `127.0.0.1` |
 
@@ -262,6 +262,12 @@ Ini bukan blockchain. Tanpa checkpoint, pengelola server dapat menulis ulang sel
 ### Akun
 
 Dengan `accounts` dan `XENON_ORIGIN`, tamu dapat menyimpan ruangnya beserta seluruh catatan memakai passkey di **Connect**, lalu membukanya di perangkat lain. Satu akun memuat hingga 20 ruang. Sesi berlaku 7 hari dan langsung berakhir di server saat keluar. Menambah passkey, menyimpan kunci model dan menghapus ruang memerlukan passkey yang dipakai dalam 10 menit terakhir. Xenon tidak menyimpan nama atau email, jadi akun tidak bisa dipulihkan bila semua passkey hilang.
+
+### Webhook
+
+Dengan `XENON_FEATURES=accounts,webhooks` dan `XENON_SECRET`, akun passkey dapat menambah tujuan di **Connect**: Slack (incoming webhook), Discord (webhook kanal) atau alamat HTTPS sendiri. Pilih kejadian yang dikirim: laporan diimpor, langkah menunggu passkey, masalah baru di situs, perbaikan mencapai keadaan baru, tiket disetujui. Pesan hanya berisi jumlah, ID, keadaan, nama host dan nama cek, serta tautan ke Xenon; judul temuan, path, kode dan keluaran tidak pernah ikut. Pesan hanya mengajak membuka Xenon, karena keputusan tetap perlu passkey.
+
+Alamat disegel dan tidak ditampilkan lagi. Event dicatat bersama perubahannya dan dikirim setelah jawaban, jadi tujuan yang mati tidak menggagalkan impor atau persetujuan. Yang gagal dicoba lagi dengan jeda yang makin panjang (Cron Trigger setiap 5 menit di Cloudflare, setiap menit di Docker), menghormati `Retry-After`, lalu berhenti setelah 8 kali dan tampil di **Connect**. Alamat sendiri menerima isi event apa adanya dengan header `X-Xenon-Event-Id` dan `X-Xenon-Signature: t=<detik>,v1=<HMAC-SHA-256 dari "t.isi">`; rahasia penandatanganannya ditampilkan sekali saat dibuat. Satu event bisa terkirim dua kali dengan ID yang sama, jadi abaikan ID yang sudah pernah diterima.
 
 ### Checkpoint publik
 

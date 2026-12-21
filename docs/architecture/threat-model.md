@@ -33,8 +33,14 @@ Provider keys, repository and cloud credentials, source code, findings, approval
 | Dishonest server | Learn a cloud token, trigger changes | Tokens never leave the runner; Terraform output is not sent; the approval is verified before the runner plans or applies | 6 |
 | Hostile repository | Run code on the host through Git | Own bare copy; hooks, filters and repository settings are never used | 3 |
 | Stolen runner key | Push or approve | A push still needs a passkey signature; the key can be revoked at once | 3 |
+| Typed webhook address | SSRF into the server's network | Public HTTPS only, no query, no IP literals; per kind an exact host pattern; DNS checked at every send and pinned in Node; no redirects; 64 KB reply cap; 15 s timeout | B5 |
+| Someone who reads a webhook's channel | Learn findings | Events carry only the contract's fields: counts, IDs, states, host and check names; no titles, paths, code, output or secrets. The schema refuses anything else before it is queued | B5 |
+| Forged or replayed webhook | Make a receiver act on a fake event | HMAC-SHA-256 over `time.body` with a per-hook secret shown once; the event ID lets the receiver refuse a repeat | B5 |
+| Leaked database | Read webhook URLs, which are credentials | URLs sealed with AES-GCM under a key derived from `XENON_SECRET`, bound to the workspace and the hook | B5 |
 
 ## Known limits
+
+- **A webhook can be sent twice.** If the server stops after sending and before recording it, the event goes again with the same ID. Receivers should ignore IDs they have seen.
 
 - **Secret detection is by pattern.** An unusual secret can still reach the model.
 - **DNS rebinding on Workers.** The name is checked just before the request, but the request resolves it again. A hostile DNS server could answer differently. Custom URLs therefore have their own flag, off by default.

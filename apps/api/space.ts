@@ -67,7 +67,8 @@ export async function change(
     evidence: next.evidence ?? null,
   };
   const head = await seal(entry);
-  return db
+  // `head` is unique to this change, so other statements in its batch can depend on it.
+  const statement = db
     .prepare(
       "UPDATE spaces SET data=?,event=?,changed=?,digest=?,head=?,mark=?,actor=?,evidence=?,version=version+1,client=coalesce(?,client),owner=coalesce(?,owner),expires=coalesce(?,expires) WHERE id=? AND version=?",
     )
@@ -86,6 +87,7 @@ export async function change(
       row.id,
       row.version,
     );
+  return Object.assign(statement, { head });
 }
 /** Delete a workspace with its log, lease and report copies. */
 export async function erase(env: Pick<Env, "DB" | "REPORTS">, id: string) {
@@ -108,6 +110,8 @@ export async function erase(env: Pick<Env, "DB" | "REPORTS">, id: string) {
       "DELETE FROM fixes WHERE space=?",
       "DELETE FROM proofs WHERE space=?",
       "DELETE FROM sites WHERE space=?",
+      "DELETE FROM outbox WHERE space=?",
+      "DELETE FROM hooks WHERE space=?",
       "DELETE FROM spaces WHERE id=?",
     ].map((sql) => env.DB.prepare(sql).bind(id)),
   );
