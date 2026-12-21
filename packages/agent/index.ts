@@ -185,15 +185,17 @@ export async function analyze(
   {
     demo = false,
     prior,
+    sites,
     maxProposals = 3,
   }: {
     demo?: boolean;
     prior?: Context["prior"];
+    sites?: Context["sites"];
     maxProposals?: number;
   } = {},
 ): Promise<Run> {
   const start = Date.now(),
-    s = session({ findings, demo, prior }),
+    s = session({ findings, demo, prior, sites }),
     expected = Math.min(maxProposals, findings.length);
   let drafts: Draft[] = [],
     deferred: Run["deferred"] = [],

@@ -9,6 +9,8 @@ type Fix = {
   id: string; finding: string; branch: string | null; target: string | null; model: string;
   cause: string | null; summary: string | null; risk: string | null; reasons: string | null;
   stopped: string | null; verdict: string | null;
+  /** A probe the agent suggested, as JSON. A draft until signed. */
+  probe: string | null;
   states: { state: string; target: string; evidence: string }[];
 };
 type Site = {
@@ -322,6 +324,26 @@ export function Runners({ state, busy: working, sync }: { state: View; busy: boo
               {f.reasons && <p>{f.reasons}</p>}
               {f.cause && <p>Cause: {f.cause}</p>}
               {f.summary && <p>Change: {f.summary}</p>}
+              {f.probe && (() => {
+                const suggested = JSON.parse(f.probe) as { path: string; status?: number; present?: string; absent?: string };
+                const where = info.sites?.find((x) => x.enabled && x.runner);
+                return (
+                  <div className="hint">
+                    <p>
+                      The agent suggests a probe, not yet kept: GET <code>{suggested.path}</code>
+                      {suggested.status ? ", status " + suggested.status : ""}
+                      {suggested.present ? ", shows " + JSON.stringify(suggested.present) : ""}
+                      {suggested.absent ? ", no longer shows " + JSON.stringify(suggested.absent) : ""}. Read it:
+                      a path that changes data does harm even with GET.
+                    </p>
+                    {where && (
+                      <button type="button" className="button quiet" disabled={busy} onClick={() => act(() => post("jobs/set-probe", { host: where.host, finding: f.finding, probe: suggested }))}>
+                        Ask to keep it for {where.host}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               {f.risk && <p>Remaining risk: {f.risk}</p>}
               {f.stopped && <p>{f.stopped}</p>}
               {f.states.length > 0 && (

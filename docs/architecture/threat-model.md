@@ -40,6 +40,8 @@ Provider keys, repository and cloud credentials, source code, findings, approval
 | Dishonest server | Create tickets in a team's tracker | `send-ticket` is automatic, so a dishonest server can create tickets in trackers the runner's owner listed, with text it chooses. It cannot reach other trackers, read tracker contents beyond its own markers, or learn the token, which stays on the runner. Accepted for now; making it an approved action would remove the risk | B6 |
 | Public tracker | Expose an unfixed problem | No finding title in tickets; paths only with `sharePath`; public GitHub repositories refused without `allowPublic` | B6 |
 | Dishonest server | Point a probe at a page that changes data | A probe from the web is kept only after a passkey signs its exact text, checked on the runner; only GET, only hosts in projects.json. The person still has to read it: a signed `GET /delete?id=1` is still harmful | B4 |
+| Stolen client key or MCP agent | Hammer a site with checks, or change sites | Client keys only read sites and start a check of a site already added, at most once per 10 minutes per site; adding, removing and switching sites needs a passkey session | A8 |
+| Hostile site content | Steer an agent through check details | Triage sees only check names and outcomes with aliased hosts; MCP marks details as untrusted; a suggested probe is only a draft a person signs | A8 |
 
 ## Known limits
 

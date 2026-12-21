@@ -9,6 +9,7 @@ import { align, parse, compare, redact } from "../../packages/reports/index.ts";
 import { coverage } from "../../packages/reports/coverage.ts";
 import { describe, dropped as droppedList, merge, normalize } from "../../packages/reports/normalize.ts";
 import { missing, probe, ProviderError } from "../../packages/providers/index.ts";
+import { isHost } from "../../packages/providers/address.ts";
 import { analyze } from "../../packages/agent/index.ts";
 import { verifyFixes } from "../../packages/agent/verify.ts";
 import { ask } from "../../packages/agent/ask.ts";
@@ -17,7 +18,7 @@ import type { State, Decision } from "../../packages/shared/state.ts";
 import { allowed } from "../../packages/policy/index.ts";
 import { sha256 as digest } from "../../packages/shared/seal.ts";
 import { account, actor, guestCookie, locate, site, type Space } from "./account.ts";
-import { jobs } from "./jobs.ts";
+import { jobs, sitesOn, startCheck } from "./jobs.ts";
 import { runner } from "./runner.ts";
 import { hooks } from "./hooks.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
@@ -195,11 +196,26 @@ app.all("/api/:action", async (c) => {
       publishes: publishes(c.env).on,
     });
   }
+  if (action === "sites" && c.req.method === "GET") {
+    if (!sitesOn(c.env)) throw bad("This server checks no sites.");
+    const { results } = await db
+      .prepare("SELECT host,enabled,verified,checked,live,results FROM sites WHERE space=? ORDER BY created")
+      .bind(id)
+      .all<{ results: string | null }>();
+    return c.json({ sites: results.map((r) => ({ ...r, results: r.results ? JSON.parse(r.results) : [] })) });
+  }
   if (c.req.method !== "POST") throw bad();
   const body = await c.req.json().catch(() => {
     throw bad();
   });
   if (!body || typeof body !== "object") throw bad();
+  // Starting a check changes no workspace data, so it needs no version.
+  if (action === "check-site") {
+    if (!sitesOn(c.env)) throw bad("This server checks no sites.");
+    const host = z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name.").parse(body.host);
+    // A client key or an agent may not start checks back to back.
+    return c.json(await startCheck(db, id, host, Date.now(), auth ? 10 * 60000 : 0));
+  }
   const work = <T>(run: () => Promise<T>) => (engine ? leased(db, id, run) : run());
   const stale = () =>
     new HTTPException(409, {
@@ -302,8 +318,14 @@ app.all("/api/:action", async (c) => {
             (a, b) => Number(b.conflict) - Number(a.conflict),
           )
         : data.findings;
+    // Only check names and outcomes: never the host itself or the details.
+    const sites = sitesOn(c.env)
+      ? (await db.prepare("SELECT host,results FROM sites WHERE space=? AND results IS NOT NULL").bind(id).all<{ host: string; results: string }>()).results
+          .map((r) => ({ host: r.host, results: (JSON.parse(r.results) as { check: string; ok: boolean | null }[]).map(({ check, ok }) => ({ check, ok })) }))
+      : undefined;
     data.run = await work(() => analyze(list, goal, engine, {
       demo: data.demo,
+      sites,
       prior: prior(data),
       maxProposals: input.maxProposals ?? 3,
     })).catch(failed("The analysis failed. Earlier decisions are still saved."));

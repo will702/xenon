@@ -1473,3 +1473,46 @@ it("pulls findings from a GitLab job artifact, SARIF or GitLab's own format, wit
   const missing = await c.pull!({ repository: "https://gitlab.example.com/group/shop", ref: "dev", token: "t" }).catch((e: Error) => e);
   expect(String(missing)).toContain("has no such artifact");
 });
+/** A8: sites for client keys and MCP, triage context, and probes the fix agent suggests. */
+it("lets a client key read sites and start a check, slowly, but never change a site", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const { key } = await read(await t.s.web.go("key", { version: (await read(await t.s.web.go("state"))).version }));
+    const as = (path: string, body?: object) =>
+      t.s.h.app.request("http://localhost/api/" + path, {
+        method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+        headers: { "content-type": "application/json", authorization: "Bearer " + key },
+      }, t.s.h.env);
+    const listed = await read(await as("sites"));
+    expect(listed.sites.map((x: any) => x.host)).toEqual(["shop.example.com"]);
+    const first = await read(await as("check-site", { host: "shop.example.com" }));
+    expect(first).toMatchObject({ status: "queued", again: false });
+    await t.r.once();
+    // Just checked: a client key waits ten minutes before the next.
+    const soon = await as("check-site", { host: "shop.example.com" });
+    expect(soon.status).toBe(409);
+    expect((await read(soon)).error).toContain("minutes ago");
+    expect((await as("check-site", { host: "other.example.com" })).status).toBe(400);
+    // Adding, removing or switching a site stays with a passkey.
+    for (const step of ["add-site", "drop-site", "switch-site", "check-now"]) expect((await as("jobs/" + step, { host: "shop.example.com", on: true })).status, step).toBe(401);
+  } finally {
+    t.site.close();
+  }
+});
+it("gives triage site results as context, with hosts as aliases, and keeps a fix agent's probe as a draft", async () => {
+  const { session } = await import("../packages/agent/tools.ts");
+  const s = session({ findings: [], demo: false, sites: [{ host: "shop.example.com", results: [{ check: "Cookies", ok: false }] }] });
+  expect(s.tools.map((x) => x.name)).toContain("site_results");
+  const out = JSON.stringify(await s.call("site_results", {}));
+  expect(out).toContain("site-1");
+  expect(out).not.toContain("shop.example.com");
+  expect(session({ findings: [], demo: false }).tools.map((x) => x.name)).not.toContain("site_results");
+  expect(allowed("agent:triage", "site_results")).toBe(true);
+  for (const actor of ["agent:fix", "agent:ask", "client"] as const) expect(allowed(actor, "site_results"), actor).toBe(false);
+  // The fix agent's probe travels with its result and waits as a draft.
+  const { s: w } = await withFix({}, { probe: { path: "/total?x=1", absent: "leak" } });
+  const [fixRow] = (await read(await w.web.go("jobs"))).fixes;
+  expect(JSON.parse(fixRow.probe)).toEqual({ path: "/total?x=1", absent: "leak" });
+  expect((await read(await w.web.go("jobs"))).jobs.some((j: any) => j.kind === "set-probe")).toBe(false);
+});

@@ -321,7 +321,7 @@ Tambahkan server stdio ke klien MCP dengan jalur absolut instalasi Anda.
 {"mcpServers":{"xenon":{"command":"node","args":["/absolute/path/xenon/apps/mcp/main.ts"]}}}
 ```
 
-Alat baca meliputi list_projects, list_findings, get_finding_evidence, get_proposals, get_decisions, summarize_security_status dan compare_reports. draft_remediation_plan menjalankan analisis dengan tujuan dan batas usulan opsional, verify_fixes menjalankan penilaian perbaikan, dan import_report mengunggah berkas SARIF lokal sebagai laporan aktif atau pembanding. Sumber daya `xenon://report/findings`, `proposals` dan `decisions` serta prompt `triage_release` tersedia untuk klien. Klien tidak bisa memberi persetujuan; tanya agen hanya ada di web. Perlakukan teks laporan sebagai data yang tidak dipercaya.
+Alat baca meliputi list_projects, list_findings, get_finding_evidence, get_proposals, get_decisions, summarize_security_status dan compare_reports. draft_remediation_plan menjalankan analisis dengan tujuan dan batas usulan opsional, verify_fixes menjalankan penilaian perbaikan, dan import_report mengunggah berkas SARIF lokal sebagai laporan aktif atau pembanding. Sumber daya `xenon://report/findings`, `proposals` dan `decisions` serta prompt `triage_release` tersedia untuk klien. Klien tidak bisa memberi persetujuan; tanya agen hanya ada di web. Perlakukan teks laporan sebagai data yang tidak dipercaya. Untuk situs produksi: `list_sites`, `get_site_results` (rinciannya data tidak tepercaya) dan `check_site`, yang hanya memulai pemeriksaan situs yang sudah ditambahkan di **Connect**, paling sering sekali per 10 menit per situs. Kunci klien tidak bisa menambah, menghapus atau menyalakan situs.
 
 ## Runner
 
@@ -371,6 +371,10 @@ Model hanya mengusulkan. Xenon sendiri yang memeriksa sebelum membuat commit di 
 Mengubah tes lama, membungkam aturan, atau mengubah konfigurasi pemeriksaan dan build ditolak. Berkas tempat temuan berada harus ikut berubah. Setelah tiga kali gagal, pekerjaan berhenti dan alasannya dilaporkan. Bila tidak ada tes atau pemindai yang bisa membuktikan perbaikan, statusnya hanya *patched*, bukan *test-verified*. Usulan positif palsu menunggu keputusan Anda di **Connect**.
 
 Untuk remote `https://github.com/`, runner lalu meminta satu persetujuan untuk push dan pull request sekaligus. Tokennya perlu izin *Contents* dan *Pull requests: write*. Dengan `"automaticPr": true`, pull request dibuka tanpa bertanya, tetapi hanya untuk perbaikan *test-verified* yang cuma mengubah berkas temuan itu dan menambah tes baru. Ingat bahwa push sebuah cabang bisa menjalankan CI Anda dengan kode tersebut sebelum ada yang meninjaunya. Bila permintaan terputus, ulangi dengan `runner pr toko xenon/xe-101`. Cabang tujuan diatur lewat `"into"`, bawaannya `main`. Batas satu pekerjaan: 45 menit, 60 permintaan, 2 juta token dan 3 dolar.
+
+### Agen dan situs
+
+Agen triase mendapat alat `site_results`: nama cek situs dan hasilnya saja, dengan host diganti alias. Hasil situs hanya konteks; temuan kode tetap perlu diperiksa lewat `evidence`. Agen fix boleh mengusulkan probe saat menyerahkan perbaikan. Usulan itu tampil sebagai draf di daftar perbaikan dan baru disimpan setelah Anda memintanya dan menyetujuinya dengan passkey, lewat jalur yang sama dengan probe dari web.
 
 ### GitLab
 

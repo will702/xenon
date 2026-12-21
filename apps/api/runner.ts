@@ -7,6 +7,7 @@ import { clean, redactCode } from "../../packages/reports/index.ts";
 import { sha256 } from "../../packages/shared/seal.ts";
 import { site, type Space } from "./account.ts";
 import { isHost, txt } from "../../packages/providers/address.ts";
+import { probe } from "../../packages/runner/probe.ts";
 import { infraOn, jobsOn, sitesOn, trackerHost, type Tracker } from "./jobs.ts";
 import { change } from "./space.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
@@ -36,6 +37,7 @@ const fixed = z.object({
   model: z.string().min(1).max(200),
   state: z.enum(["test-verified", "patched", "false-positive", "stopped"]),
   cause: prose, summary: prose, risk: prose, reasons: prose, stopped: prose,
+  probe: probe.optional(),
   /** What each check was, how it went, on which files, and a hash of its full output. */
   proofs: z.array(z.object({ check: z.string().max(60), ok: z.boolean(), tree: commit, hash: z.string().length(64) })).max(20),
 });
@@ -198,9 +200,9 @@ runner.post("/:step", async (c) => {
       [
         db
           .prepare(
-            "INSERT INTO fixes(id,space,runner,finding,repository,branch,base,target,model,cause,summary,risk,reasons,stopped,created) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?" + marked,
+            "INSERT INTO fixes(id,space,runner,finding,repository,branch,base,target,model,cause,summary,risk,reasons,stopped,probe,created) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?" + marked,
           )
-          .bind(id, me.space, me.id, f.finding, f.repository, f.branch ?? null, f.base, f.commit ?? null, f.model, f.cause ?? null, f.summary ?? null, f.risk ?? null, f.reasons ?? null, f.stopped ?? null, now, me.space, hash),
+          .bind(id, me.space, me.id, f.finding, f.repository, f.branch ?? null, f.base, f.commit ?? null, f.model, f.cause ?? null, f.summary ?? null, f.risk ?? null, f.reasons ?? null, f.stopped ?? null, f.probe ? JSON.stringify(f.probe) : null, now, me.space, hash),
         ...(done ? [prove(id, "patched", f.commit!, evidence, hash)] : []),
         ...(f.state === "test-verified" ? [prove(id, "test-verified", f.commit!, evidence, hash)] : []),
       ],

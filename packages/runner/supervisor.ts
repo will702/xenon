@@ -351,6 +351,7 @@ export function supervisor(o: {
       save();
       const { fix } = await call("fixed", {
         ...told, base, state, branch, commit, stopped, finding: id, model: mode + " " + (model ?? ""), repository: p.remote ?? name,
+        ...(result.probe ? { probe: result.probe } : {}),
         proofs: await Promise.all(proofs.map(async ({ detail, ...x }) => ({ ...x, hash: await sha256(detail) }))),
       });
       save(fix);

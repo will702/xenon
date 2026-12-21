@@ -38,6 +38,9 @@ export function client() {
   const state = (): Promise<View> => call("state");
   return {
     state,
+    /** Requests that need no workspace version: reading sites, starting a check. */
+    get: (path: string) => call(path) as Promise<unknown>,
+    post: (path: string, body: object) => call(path, body) as Promise<unknown>,
     /**
      * Another client may change the workspace between reading its version and sending:
      * two CI runs at once, for example. Read again and retry a few times, then give up.

@@ -72,6 +72,34 @@ export const trackerHost = (kind: string, url: string) => {
 };
 export const infraOn = (env: Env) =>
   jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "infra");
+/**
+ * Start a check of a site on the runner that knows it, or give back the one already open.
+ * `gap`: how long after the last check another may start (for client keys).
+ */
+export async function startCheck(db: D1Database, space: string, host: string, now: number, gap = 0) {
+  const known = await db
+    .prepare("SELECT s.enabled,s.runner,s.checked,r.name,r.seen FROM sites s LEFT JOIN runners r ON r.id=s.runner AND r.space=s.space WHERE s.space=? AND s.host=?")
+    .bind(space, host)
+    .first<{ enabled: number; runner: string | null; checked: number | null; name: string | null; seen: number | null }>();
+  if (!known) throw refuse("That site is not in this workspace. Add it first.");
+  if (!known.enabled) throw refuse("Checks of " + host + " are turned off. Turn them on first.");
+  if (!known.runner || !known.name)
+    throw refuse("No runner knows " + host + " yet. Add it to a project's site in projects.json and run `xenon runner start`.", 409);
+  const runner = { id: known.runner, name: known.name, online: now - (known.seen ?? 0) < quiet };
+  // One open check per site: a second click gets the first one back.
+  const again = async () => (await openChecks(db, space, host)).results[0];
+  const before = await again();
+  if (before) return { job: before.id, status: before.status, again: true, runner };
+  if (gap && known.checked && now - known.checked < gap)
+    throw refuse(host + " was checked " + Math.ceil((now - known.checked) / 60000) + " minutes ago. Wait " + Math.ceil(gap / 60000) + " minutes between checks.", 409);
+  const job = await create(db, space, {
+    kind: "check-site", repository: "", domain: host, environment: "production",
+    steps: [{ action: "check-site", plan: host }], ms: checkTime, runner: known.runner, alone: true,
+  }, now);
+  const after = job ? undefined : await again();
+  if (!job && !after) throw refuse("This check could not be started. Try again.", 409);
+  return { job: job ?? after!.id, status: job ? "queued" : after!.status, again: !job, runner };
+}
 export const jobs = new Hono<{ Bindings: Env }>();
 jobs.all("/:step?", async (c) => {
   const step = c.req.param("step") ?? "jobs";
@@ -117,7 +145,7 @@ jobs.all("/:step?", async (c) => {
       .bind(row.id)
       .all();
     const fixes = await db
-      .prepare("SELECT id,finding,branch,target,model,cause,summary,risk,reasons,stopped,verdict,created FROM fixes WHERE space=? ORDER BY created DESC LIMIT 20")
+      .prepare("SELECT id,finding,branch,target,model,cause,summary,risk,reasons,stopped,verdict,probe,created FROM fixes WHERE space=? ORDER BY created DESC LIMIT 20")
       .bind(row.id)
       .all<{ id: string }>();
     const proofs = await db
@@ -235,26 +263,7 @@ jobs.all("/:step?", async (c) => {
   if (step === "check-now") {
     if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
     const { host } = z.object({ host: z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name.") }).parse(body);
-    const known = await db
-      .prepare("SELECT s.enabled,s.runner,r.name,r.seen FROM sites s LEFT JOIN runners r ON r.id=s.runner AND r.space=s.space WHERE s.space=? AND s.host=?")
-      .bind(row.id, host)
-      .first<{ enabled: number; runner: string | null; name: string | null; seen: number | null }>();
-    if (!known) throw refuse("That site is not in this workspace. Add it first.");
-    if (!known.enabled) throw refuse("Checks of " + host + " are turned off. Turn them on first.");
-    if (!known.runner || !known.name)
-      throw refuse("No runner knows " + host + " yet. Add it to a project's site in projects.json and run `xenon runner start`.", 409);
-    const runner = { id: known.runner, name: known.name, online: now - (known.seen ?? 0) < quiet };
-    // One open check per site: a second click gets the first one back.
-    const again = async () => (await openChecks(db, row.id, host)).results[0];
-    const before = await again();
-    if (before) return c.json({ job: before.id, status: before.status, again: true, runner });
-    const job = await create(db, row.id, {
-      kind: "check-site", repository: "", domain: host, environment: "production",
-      steps: [{ action: "check-site", plan: host }], ms: checkTime, runner: known.runner, alone: true,
-    }, now);
-    const after = job ? undefined : await again();
-    if (!job && !after) throw refuse("This check could not be started. Try again.", 409);
-    return c.json({ job: job ?? after!.id, status: job ? "queued" : after!.status, again: !job, runner });
+    return c.json(await startCheck(db, row.id, host, now));
   }
   if (step === "set-probe") {
     if (!sitesOn(c.env)) throw refuse("This server checks no sites.");

@@ -2,7 +2,8 @@
  * signed in with a passkey. `agent:*` is a model: it may read and propose, never decide. */
 export type Actor = "owner" | "account" | "client" | "agent:triage" | "agent:verify" | "agent:ask" | "agent:code" | "agent:fix" | "runner";
 const read = ["project_context", "inventory", "evidence", "prior_decisions"];
-const work = ["state", "proof", "import", "compare", "analyze", "verify"];
+// Reading sites and starting a check of one already added: never adding, removing or switching one on.
+const work = ["state", "proof", "import", "compare", "analyze", "verify", "sites", "check-site"];
 const own = [...work, "ask", "decide", "ticket", "key", "connect", "disconnect", "probe"];
 /** Tools that work on code, and the kind of action each one is. */
 const code = new Map([
@@ -24,7 +25,8 @@ const rules: Record<Actor, ReadonlySet<string>> = {
   owner: new Set([...own, "register"]),
   account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress", "hooks", "hook-add", "hook-test", "hook-switch", "hook-drop", "send-ticket", "set-probe"]),
   client: new Set(work),
-  "agent:triage": new Set([...read, "propose", "defer", "finish"]),
+  // Site results are context for triage, never proof about a finding in code.
+  "agent:triage": new Set([...read, "site_results", "propose", "defer", "finish"]),
   "agent:verify": new Set([...read, "compare_reports", "verify"]),
   "agent:ask": new Set([...read, "compare_reports", "answer"]),
   "agent:code": new Set(code.keys()),
