@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { client, config } from "../../packages/shared/client.ts";
 import { compare, parse } from "../../packages/reports/index.ts";
 import { describe, normalize } from "../../packages/reports/normalize.ts";
+import { github } from "../../packages/connectors/github.ts";
 import {
   scan,
   scanners,
@@ -99,11 +100,37 @@ async function main() {
     }
     return summary;
   }
+  if (cmd === "pull" && args[0] === "github" && args[1]) {
+    // A read-only token of its own: XENON_GIT_TOKEN can push.
+    const token = process.env.XENON_GITHUB_READ_TOKEN;
+    if (!token) throw Error("Set XENON_GITHUB_READ_TOKEN to a token that can read security alerts, and nothing more.");
+    const pulled = await github({}).pull!({ repository: args[1], ref: value("--ref"), token });
+    const { report, dropped } = normalize(pulled.report);
+    const found = await parse(report);
+    const output = "pull-github-" + Date.now() + ".sarif";
+    writeFileSync(output, JSON.stringify(report, null, 2), { mode: 0o600 });
+    const summary = {
+      file: output,
+      repository: args[1],
+      findings: found.length,
+      // Switched off or not allowed: not the same as no findings.
+      unavailable: pulled.unavailable?.length ? pulled.unavailable : undefined,
+      left: dropped.length ? describe(dropped) : undefined,
+    };
+    if (args.includes("--import"))
+      return { ...summary, imported: (await client().change("import", { report, dropped })).findings.length };
+    if (args.includes("--follow-up")) {
+      const s = await client().change("compare", { report, dropped });
+      const c = compare(s.findings, s.after ?? []);
+      return { ...summary, missing: c.missing.length, added: c.added.length };
+    }
+    return summary;
+  }
   if (cmd === "runner") return (await import("./runner.ts")).runner(args);
   if (cmd === "findings" || cmd === "tickets")
     return (await client().state())[cmd];
   throw Error(
-    "xenon login | import file [--follow-up] | analyze [goal] [--max n] | verify | scan [--target dir] [--import|--follow-up] [semgrep|trivy|npm-audit…] | findings | tickets | compare before after | runner",
+    "xenon login | import file [--follow-up] | analyze [goal] [--max n] | verify | pull github owner/repo [--ref branch] [--import|--follow-up] | scan [--target dir] [--import|--follow-up] [semgrep|trivy|npm-audit…] | findings | tickets | compare before after | runner",
   );
 }
 main()

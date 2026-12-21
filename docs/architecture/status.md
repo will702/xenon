@@ -18,6 +18,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | B3 | Results so far: the runner sends them with its regular `site` call every five seconds, kept in `sites.progress` (migration 0012) only while the proof holds; `GET /api/jobs/site-progress` reads without writing | `sites` | On branch |
 | B7 | Real reports: one `normalize()` before `parse` in web, CLI and MCP and on the server; most severe 200 results and 8 runs kept, the rest counted by reason and shown; a run that lost results proves no coverage; keys of reports that already fitted are unchanged. Samples from CodeQL, Trivy, Semgrep and a hand-written ZAP one in `fixtures/samples` | none | On branch |
 | A1 | Connector contract in `packages/connectors`: types, event schema that refuses any field outside the contract, one HTTPS caller (timeout, size cap, no redirects, `Retry-After`, errors without address, token or answer), a fake service and one contract test run for every registered connector | none | On branch |
+| A2 | `xenon pull github owner/repo`: the newest code scanning analysis per tool and category on the branch, Dependabot and secret scanning alerts (`hide_secret=true`, the value never read) as one report; sources that are off are named unavailable; own read token `XENON_GITHUB_READ_TOKEN` | none | On branch, tested against a fake GitHub |
 
 **Checks at this commit:** `npm test` 178 passed and 1 skipped (jsdom is optional); `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server, on local Workers and against the deployed instance.
 
@@ -36,6 +37,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 ## Not verified
 
 - **Large real reports.** The samples are the tools' own small test outputs. A CodeQL or Trivy report from a large public project, several megabytes, was not imported. ZAP's sample is hand-written in the shape of its template, not a real scan.
+- **Pulling from real GitHub.** `xenon pull github` was tested only against a fake of the REST API.
 - **CI on GitHub.** The workflow and its Docker check ran here by hand, step by step, but never on GitHub Actions.
 - **Probe now against a real site.** As with every site check: a local fake HTTPS site in tests, and in `tests/runner.live.ts` a real runner that refuses a host missing from its projects.json.
 

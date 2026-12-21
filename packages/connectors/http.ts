@@ -2,24 +2,24 @@
  * The one way connectors talk to a service. Errors name the service and the status,
  * never the address, the token or anything from the answer.
  */
+// No parameter properties: Node runs these files by stripping types only.
 export class ConnectorError extends Error {
-  constructor(
-    readonly service: string,
-    message: string,
-    readonly status?: number,
-  ) {
+  readonly service: string;
+  readonly status?: number;
+  constructor(service: string, message: string, status?: number) {
     super(service + " " + message);
     this.name = "ConnectorError";
+    this.service = service;
+    this.status = status;
   }
 }
 /** The service asked to wait. `retryAfter` is in seconds, at most an hour. */
 export class RateLimited extends ConnectorError {
-  constructor(
-    service: string,
-    readonly retryAfter: number,
-  ) {
+  readonly retryAfter: number;
+  constructor(service: string, retryAfter: number) {
     super(service, "asked to wait " + retryAfter + " seconds before trying again.", 429);
     this.name = "RateLimited";
+    this.retryAfter = retryAfter;
   }
 }
 export type Request = {

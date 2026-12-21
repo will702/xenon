@@ -1,16 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { levels } from "./index.ts";
-export type Entry = {
-  ruleId: string;
-  level?: string;
-  message: { text: string };
-  locations: {
-    physicalLocation: {
-      artifactLocation: { uri: string };
-      region?: { startLine: number };
-    };
-  }[];
-};
+import { clip, entry, severity, uri, type Entry } from "./sarif.ts";
+export { clip, entry, severity, uri, type Entry };
 /** `rules`, `artifacts` and `invocations` say what a scan covered, not only what it found. */
 export type Run = {
   tool: { driver: { name: string; rules?: { id: string }[] } };
@@ -20,53 +11,6 @@ export type Run = {
 };
 /** Keeps an upload under its size limit. What is cut counts as not proven. */
 const most = 2000;
-const clip = (s: unknown, max: number) =>
-  String(s ?? "")
-    .replace(/[\x00-\x1f\u202a-\u202e]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, max);
-const uri = (u: unknown) => {
-  let s = String(u ?? "");
-  try {
-    s = decodeURIComponent(s);
-  } catch {
-    // Keep the raw value when it is not valid percent-encoding.
-  }
-  return clip(s.replace(/^file:\/\//, "").replace(/^\/+/, ""), 160);
-};
-const severity = (s: unknown) => {
-  const v = String(s ?? "").toLowerCase();
-  return ["critical", "high", "error"].includes(v)
-    ? "error"
-    : ["medium", "moderate", "warning"].includes(v)
-      ? "warning"
-      : ["low", "note", "info"].includes(v)
-        ? "note"
-        : "none";
-};
-const entry = (
-  ruleId: string,
-  text: string,
-  path: string,
-  level: string,
-  startLine?: number,
-): Entry | undefined =>
-  ruleId && text && path
-    ? {
-        ruleId,
-        level,
-        message: { text },
-        locations: [
-          {
-            physicalLocation: {
-              artifactLocation: { uri: path },
-              ...(startLine ? { region: { startLine } } : {}),
-            },
-          },
-        ],
-      }
-    : undefined;
 type RawResult = {
   ruleId?: string;
   level?: string;

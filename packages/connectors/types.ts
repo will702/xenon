@@ -28,7 +28,8 @@ export type Ticket = {
 };
 export type Connector = {
   /** Findings in, always as SARIF 2.1.0. */
-  pull?: (from: Source, signal?: AbortSignal) => Promise<{ report: object; dropped: number }>;
+  /** `unavailable` names sources that are switched off or not allowed, which is not the same as no findings. */
+  pull?: (from: Source, signal?: AbortSignal) => Promise<{ report: object; dropped: number; unavailable?: string[] }>;
   /** Turns an event into the body of a message. Sends nothing itself. */
   message?: (e: Event) => object;
   /** Looks for the marker first, then creates. */
