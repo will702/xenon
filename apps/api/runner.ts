@@ -6,7 +6,7 @@ import { authorize, claim, create, finish, prepare, renew, settle, sweep, type S
 import { clean, redactCode } from "../../packages/reports/index.ts";
 import { sha256 } from "../../packages/shared/seal.ts";
 import { site, type Space } from "./account.ts";
-import { isHost } from "../../packages/providers/address.ts";
+import { isHost, txt } from "../../packages/providers/address.ts";
 import { infraOn, jobsOn, sitesOn, trackerHost, type Tracker } from "./jobs.ts";
 import { change } from "./space.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
@@ -266,6 +266,13 @@ runner.post("/:step", async (c) => {
       .bind(me.space, host)
       .first<{ verified: number | null; token: string }>();
     if (!site || !sitesOn(c.env)) throw refuse("That site is not open for checks.", 403);
+    // A DNS proof is checked here too: the server does not take the runner's word for it.
+    // A file proof stays with the runner, since the server never opens addresses people type.
+    if (how === "DNS") {
+      const records = await (c.env.TXT ?? txt)("_xenon." + host).catch(() => [] as string[][]);
+      if (!records.some((r) => r.join("") === "xenon-site=" + site.token))
+        throw refuse("The TXT record at _xenon." + host + " does not show this site's token.", 403);
+    }
     const save = db
       .prepare("UPDATE sites SET verified=?,how=? WHERE space=? AND host=? AND token=?")
       .bind(how && now, how, me.space, host, site.token);

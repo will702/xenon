@@ -28,6 +28,8 @@ export type Env = Settings & Publishing & {
   LIMIT: RateLimit;
   /** Budget of its own for paired runners, which poll; without it they share LIMIT. */
   RUNNER_LIMIT?: RateLimit;
+  /** TXT lookups for proofs of ownership; replaced in tests. */
+  TXT?: (name: string) => Promise<string[][]>;
   DB: D1Database;
   REPORTS: R2Bucket;
 };

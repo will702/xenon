@@ -1294,3 +1294,107 @@ it("refuses a probe the server changed after it was signed, a host it does not c
     t.site.close();
   }
 });
+/** B8: what the server checks itself, and turning infra off at every stage. */
+it("checks a DNS proof of ownership itself instead of taking the runner's word", async () => {
+  const t = await probing();
+  try {
+    const [{ token }] = (await read(await t.s.web.go("jobs"))).sites;
+    let records: string[][] = [];
+    Object.assign(t.s.h.env, { TXT: async (name: string) => (name === "_xenon.shop.example.com" ? records : []) });
+    const claim = () => t.s.post("site-proof", { host: "shop.example.com", how: "DNS" }, t.s.me.key);
+    expect((await claim()).status).toBe(403);
+    records = [["xenon-site=another-token"]];
+    expect((await claim()).status).toBe(403);
+    // A record split into strings counts as one.
+    records = [["xenon-site=", token]];
+    expect((await claim()).status).toBe(200);
+    expect((await t.row()).how).toBe("DNS");
+  } finally {
+    t.site.close();
+  }
+});
+it("refuses an infrastructure change at approval and while it runs once infra is turned off", async () => {
+  const s = await setup();
+  const plan = { action: "change-infrastructure", repository: "https://github.com/o/r", environment: "production", plan: "Terraform plan text", base: "a".repeat(40), target: "b".repeat(40) };
+  const { job } = await read(await s.post("propose", plan, s.me.key));
+  const env = s.h.env as { XENON_FEATURES: string };
+  const on = env.XENON_FEATURES;
+  const off = () => (env.XENON_FEATURES = on.replace(",infra", ""));
+  // Off before approving: the passkey is not even asked for.
+  off();
+  const [step] = (await s.jobs()).find((j) => j.id === job).steps;
+  expect((await s.web.go("jobs/approve-options", { job, n: 0, hash: step.hash })).status).toBe(400);
+  expect((await s.post("propose", plan, s.me.key)).status).toBe(403);
+  // On again, approved and taken by the runner; then off while it runs.
+  env.XENON_FEATURES = on;
+  await s.approve(job);
+  const taken = await read(await s.post("claim", {}, s.me.key));
+  expect(taken.step.action).toBe("change-infrastructure");
+  off();
+  const at = { job, n: 0 };
+  expect((await s.post("authorize", { ...at, live: { repository: plan.repository, domain: "", environment: "production", base: plan.base, target: plan.target } }, s.me.key)).status).toBe(403);
+  expect((await s.post("approval", at, s.me.key)).status).toBe(403);
+  expect((await s.post("finish", { ...at, ok: true, output: "applied" }, s.me.key)).status).toBe(403);
+  env.XENON_FEATURES = on;
+});
+/** B8: a runner process killed with SIGKILL in the middle of a pull request. */
+it("opens one pull request when the runner is killed while GitHub is creating it", async () => {
+  const { createServer } = await import("node:http");
+  const { spawn } = await import("node:child_process");
+  const { getRequestListener } = await import("@hono/node-server");
+  const { s, states } = await withFix();
+  const r = supervisor({ me: s.me, call: s.call, home: s.home, projects: s.projects, hub: hub(s).api, log: () => {} });
+  const { job } = await r.propose("shop", "xenon/f", "open-pr");
+  await s.approve(job!);
+  // The workspace's server, reachable by another process.
+  const xenon = createServer(getRequestListener((req) => {
+    const url = new URL(req.url);
+    return s.h.app.fetch(new Request("http://localhost" + url.pathname + url.search, { method: req.method, headers: req.headers, body: req.body, duplex: "half" } as RequestInit), s.h.env);
+  }));
+  // GitHub: makes the pull request, then never answers.
+  let pull: object | undefined, opened = 0, made = () => {};
+  const created = new Promise<void>((done) => (made = done));
+  const gh = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d)).on("end", async () => {
+      if (req.method === "GET") return res.end(JSON.stringify(pull ?? null));
+      opened++;
+      pull = { number: 1, url: "https://github.com/o/r/pull/1", state: "open", head: await s.live() };
+      made();
+    });
+  });
+  await Promise.all([xenon, gh].map((sv) => new Promise<void>((done) => sv.listen(0, "127.0.0.1", done))));
+  const port = (sv: typeof gh) => (sv.address() as { port: number }).port;
+  const config = join(s.top, "kill.json");
+  const run = (mode: string) => {
+    writeFileSync(config, JSON.stringify({ server: "http://127.0.0.1:" + port(xenon), github: "http://127.0.0.1:" + port(gh), me: s.me, home: s.home, projects: s.projects, mode }));
+    const child = spawn(process.execPath, ["tests/kill-child.ts", config], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    return { child, done: new Promise<string>((ok) => child.on("exit", () => ok(out))) };
+  };
+  try {
+    const first = run("once");
+    await created;
+    first.child.kill("SIGKILL");
+    expect(await first.done).not.toContain("DONE");
+    expect(opened).toBe(1);
+    const step = () => s.h.db.prepare("SELECT status FROM steps WHERE job=?").get(job!)!.status;
+    expect(step()).toBe("running");
+    // Its lease runs out. The approval was used, so nobody may simply try again.
+    await sweep(s.h.env.DB, s.me.space, Date.now() + 11 * 60000);
+    expect(step()).toBe("unknown");
+    // A new runner reads what is there instead.
+    const second = run("recover");
+    expect(await second.done).toContain("DONE");
+    expect(step()).toBe("done");
+    expect(await states()).toEqual(["patched", "test-verified", "proposed"]);
+    expect(await run("once").done).toContain("DONE");
+    expect(opened).toBe(1);
+  } finally {
+    xenon.close();
+    gh.closeAllConnections();
+    gh.close();
+  }
+}, 60000);
