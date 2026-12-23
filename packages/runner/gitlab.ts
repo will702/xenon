@@ -17,7 +17,7 @@ export function gitlab(token?: Token, send: typeof fetch = fetch) {
     if (token?.host !== host) throw Error("Set XENON_GIT_TOKEN for " + host + " first.");
     const res = await send(`https://${host}/api/v4/projects/${encodeURIComponent(project)}/${path}`, {
       method: body ? "POST" : "GET",
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(30000),
       headers: { "private-token": token.value, accept: "application/json", "content-type": "application/json", "user-agent": "xenon-runner" },
       body: body && JSON.stringify(body),

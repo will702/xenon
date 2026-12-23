@@ -90,8 +90,11 @@ export async function startCheck(db: D1Database, space: string, host: string, no
   const again = async () => (await openChecks(db, space, host)).results[0];
   const before = await again();
   if (before) return { job: before.id, status: before.status, again: true, runner };
-  if (gap && known.checked && now - known.checked < gap)
-    throw refuse(host + " was checked " + Math.ceil((now - known.checked) / 60000) + " minutes ago. Wait " + Math.ceil(gap / 60000) + " minutes between checks.", 409);
+  // A check that failed never sets `checked`, so the newest job counts too.
+  const tried = gap ? await db.prepare("SELECT MAX(created) at FROM jobs WHERE space=? AND domain=? AND kind='check-site'").bind(space, host).first<{ at: number | null }>() : null;
+  const last = Math.max(known.checked ?? 0, tried?.at ?? 0);
+  if (gap && now - last < gap)
+    throw refuse(host + " was checked " + Math.ceil((now - last) / 60000) + " minutes ago. Wait " + Math.ceil(gap / 60000) + " minutes between checks.", 409);
   const job = await create(db, space, {
     kind: "check-site", repository: "", domain: host, environment: "production",
     steps: [{ action: "check-site", plan: host }], ms: checkTime, runner: known.runner, alone: true,

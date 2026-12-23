@@ -98,20 +98,26 @@ export async function deliver(env: Env, o: { space?: string; limit?: number; now
   if (!hooksOn(env)) return 0;
   const db = env.DB,
     now = o.now ?? Date.now();
+  // Across all workspaces, a few per hook, so a slow destination does not hold up the rest.
   const { results } = await db
     .prepare(
-      `SELECT o.event,o.hook,o.space,o.body,o.attempts,h.kind,h.sealed FROM outbox o JOIN hooks h ON h.id=o.hook
-       WHERE o.status='pending' AND o.next<=? AND h.enabled=1 ${o.space ? "AND o.space=?" : ""} ORDER BY o.next LIMIT ?`,
+      `SELECT * FROM (SELECT o.event,o.hook,o.space,o.body,o.attempts,o.next,h.kind,h.sealed,
+         ROW_NUMBER() OVER (PARTITION BY o.hook ORDER BY o.next) turn
+       FROM outbox o JOIN hooks h ON h.id=o.hook
+       WHERE o.status='pending' AND o.next<=? AND h.enabled=1 ${o.space ? "AND o.space=?" : ""})
+       WHERE turn<=? ORDER BY turn,next LIMIT ?`,
     )
-    .bind(...[now, ...(o.space ? [o.space] : []), o.limit ?? 25])
+    .bind(...[now, ...(o.space ? [o.space] : []), o.space ? 25 : 3, o.limit ?? 12])
     .all<Row>();
   let sent = 0;
-  for (const r of results) {
+  const send = async (r: Row) => {
+    // Its own time: in a long run, one taken at the start would lease into the past.
+    const now = o.now ?? Date.now();
     const lease = await db
-      .prepare("UPDATE outbox SET next=? WHERE event=? AND hook=? AND status='pending' AND next<=?")
-      .bind(now + 120000, r.event, r.hook, now)
+      .prepare("UPDATE outbox SET next=? WHERE event=? AND hook=? AND status='pending' AND next<=? AND attempts=?")
+      .bind(now + 120000, r.event, r.hook, now, r.attempts)
       .run();
-    if (!lease.meta.changes) continue;
+    if (!lease.meta.changes) return;
     let fail: string | undefined,
       wait: number | undefined;
     try {
@@ -133,7 +139,7 @@ export async function deliver(env: Env, o: { space?: string; limit?: number; now
         // A typed address: DNS is checked, and in Node the connection is pinned to it.
         send: ((u: URL | string, init: RequestInit) => (env.EGRESS ?? checkedFetch)(String(u), init)) as typeof fetch,
         timeout: 15000,
-        max: 64 << 10,
+        statusOnly: true,
       });
     } catch (e) {
       fail = e instanceof Error && e.name !== "Error" ? e.message : "The address could not be reached, or it is not public.";
@@ -156,6 +162,7 @@ export async function deliver(env: Env, o: { space?: string; limit?: number; now
         .prepare("UPDATE outbox SET attempts=?,last=?,next=? WHERE event=? AND hook=?")
         .bind(attempts, fail, now + (wait ?? backoff(attempts)), r.event, r.hook)
         .run();
-  }
+  };
+  for (let i = 0; i < results.length; i += 5) await Promise.all(results.slice(i, i + 5).map(send));
   return sent;
 }

@@ -34,8 +34,10 @@ hooks.all("/:step?", async (c) => {
   if (c.req.method !== "POST") throw refuse("That request is not valid.");
   const body: unknown = await c.req.json().catch(() => ({}));
   const known = (id: string) => db.prepare("SELECT id,host,kind FROM hooks WHERE id=? AND space=?").bind(id, row.id).first<{ id: string; host: string; kind: Kind }>();
-  const log = async (event: string) => {
-    const done = await (await change(db, row, { json: row.data, event, actor: "account" })).run();
+  /** The change and its log entry together, or neither. `then` statements end with `mine`. */
+  const logged = async (event: string, then: (mine: string, binds: unknown[]) => D1PreparedStatement[]) => {
+    const entry = await change(db, row, { json: row.data, event, actor: "account" });
+    const [done] = await db.batch([entry, ...then(" EXISTS(SELECT 1 FROM spaces WHERE id=? AND head=?)", [row.id, entry.head])]);
     if (!done.meta.changes) throw refuse("This workspace changed somewhere else. Try again.", 409);
   };
   if (step === "add") {
@@ -58,11 +60,12 @@ hooks.all("/:step?", async (c) => {
     if (n >= 10) throw refuse("A workspace can have 10 webhooks.");
     const id = crypto.randomUUID(),
       host = new URL(url).host;
-    await db
-      .prepare("INSERT INTO hooks(id,space,kind,host,events,sealed,created) VALUES(?,?,?,?,?,?,?)")
-      .bind(id, row.id, input.kind, host, JSON.stringify([...new Set(input.events)]), await sealUrl(c.env.XENON_SECRET!, row.id, id, url), now)
-      .run();
-    await log("Webhook added · " + input.kind + " · " + host);
+    const sealed = await sealUrl(c.env.XENON_SECRET!, row.id, id, url);
+    await logged("Webhook added · " + input.kind + " · " + host, (mine, binds) => [
+      db
+        .prepare("INSERT INTO hooks(id,space,kind,host,events,sealed,created) SELECT ?,?,?,?,?,?,? WHERE" + mine)
+        .bind(id, row.id, input.kind, host, JSON.stringify([...new Set(input.events)]), sealed, now, ...binds),
+    ]);
     // The URL is never shown again. A plain webhook's receiver needs this to check signatures.
     return c.json({ id, ...(input.kind === "webhook" ? { signing: await signingKey(c.env.XENON_SECRET!, row.id, id) } : {}) });
   }
@@ -79,15 +82,18 @@ hooks.all("/:step?", async (c) => {
   }
   if (step === "switch") {
     const { on } = z.object({ on: z.boolean() }).parse(body);
-    await db.prepare("UPDATE hooks SET enabled=?,failed=CASE WHEN ? THEN NULL ELSE failed END WHERE id=?").bind(on ? 1 : 0, on ? 1 : 0, id).run();
-    // Nothing piles up while a hook is off.
-    if (!on) await db.prepare("DELETE FROM outbox WHERE hook=? AND status='pending'").bind(id).run();
-    await log((on ? "Webhook turned on · " : "Webhook turned off · ") + hook.kind + " · " + hook.host);
+    await logged((on ? "Webhook turned on · " : "Webhook turned off · ") + hook.kind + " · " + hook.host, (mine, binds) => [
+      db.prepare("UPDATE hooks SET enabled=?,failed=CASE WHEN ? THEN NULL ELSE failed END WHERE id=? AND" + mine).bind(on ? 1 : 0, on ? 1 : 0, id, ...binds),
+      // Nothing piles up while a hook is off.
+      ...(on ? [] : [db.prepare("DELETE FROM outbox WHERE hook=? AND status='pending' AND" + mine).bind(id, ...binds)]),
+    ]);
     return c.json({ ok: true });
   }
   if (step === "drop") {
-    await db.batch([db.prepare("DELETE FROM outbox WHERE hook=?").bind(id), db.prepare("DELETE FROM hooks WHERE id=?").bind(id)]);
-    await log("Webhook removed · " + hook.kind + " · " + hook.host);
+    await logged("Webhook removed · " + hook.kind + " · " + hook.host, (mine, binds) => [
+      db.prepare("DELETE FROM outbox WHERE hook=? AND" + mine).bind(id, ...binds),
+      db.prepare("DELETE FROM hooks WHERE id=? AND" + mine).bind(id, ...binds),
+    ]);
     return c.json({ ok: true });
   }
   throw refuse("That request is not valid.");

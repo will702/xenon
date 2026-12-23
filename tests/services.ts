@@ -12,7 +12,8 @@ export function service(...routes: Route[]) {
       body: typeof init.body === "string" ? init.body : "",
     };
     seen.push(r);
-    if (init.redirect !== "error") throw Error("redirects must not be followed");
+    // As in Workers, which throws on "error".
+    if (init.redirect !== "manual") throw Error("redirects must be asked for as manual");
     const a = routes.map((route) => route(r)).find(Boolean) ?? { status: 404, json: { message: "Not Found" } };
     if (a.drop) throw new TypeError("fetch failed: socket hang up at " + r.url.href);
     if (a.hang)

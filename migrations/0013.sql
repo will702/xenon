@@ -11,3 +11,4 @@ CREATE TABLE outbox (
  last TEXT, created INTEGER NOT NULL, PRIMARY KEY(event, hook)
 );
 CREATE INDEX outbox_due ON outbox(status, next);
+CREATE INDEX outbox_hook ON outbox(hook, status);

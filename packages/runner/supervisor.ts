@@ -40,6 +40,7 @@ type Site = { token: string; enabled: number; checked: number | null };
 type Landed = { id: string; finding: string; repository: string; merged: string; deployed: number };
 const release = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/), digest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional() });
 class Unclear extends Error {}
+const probePlan = z.strictObject({ host: z.string(), finding: probeId, probe: probe.nullable() });
 /** Files that a build service, an install or an editor may run without being asked. */
 const runs =
   /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|\.husky|\.githooks|\.vscode|\.devcontainer)\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile|azure-pipelines\.yml|\.gitmodules|\.npmrc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|\.envrc|\.pre-commit-config\.yaml|lefthook\.ya?ml|package\.json|setup\.py|conftest\.py|build\.rs|Makefile|Dockerfile)$/i;
@@ -431,6 +432,12 @@ export function supervisor(o: {
             else log("A ticket for job " + s.job + " is not found yet. It is looked for again later.");
             continue;
           }
+          if (s.action === "set-probe") {
+            const plan = probePlan.parse(JSON.parse(s.plan));
+            const happened = JSON.stringify((await stored(plan.host))[plan.finding] ?? null) === JSON.stringify(plan.probe);
+            await call("settle", { job: s.job, n: s.n, happened, evidence: happened ? "The probe file holds what was approved" : "The probe file was not changed" });
+            continue;
+          }
           if (s.action !== "push" && s.action !== "open-pr") continue;
           const plan = readPlan(s.plan);
           const project = known(plan.remote),
@@ -690,7 +697,7 @@ export function supervisor(o: {
      * exact plan, checked here, and only for a host in this runner's projects.json.
      */
     async setProbe(step: Step) {
-      const plan = z.strictObject({ host: z.string(), finding: probeId, probe: probe.nullable() }).parse(JSON.parse(step.plan));
+      const plan = probePlan.parse(JSON.parse(step.plan));
       const p = Object.values(o.projects).find((x) => x.site?.host === plan.host);
       if (!p?.site) throw Error("No project on this runner checks " + plan.host.slice(0, 253) + ".");
       const live = { repository: "", domain: plan.host, environment: "production", base: none, target: none };
@@ -733,7 +740,14 @@ export function supervisor(o: {
           throw new Unclear("The ticket may or may not have been made. It is looked for again later, not sent twice.");
         }
       }
-      await call("exported", { job: step.job, n: step.n, url });
+      // The ticket exists now. Not being able to say so is not a failure to send it.
+      for (let tries = 1; ; tries++)
+        try {
+          await call("exported", { job: step.job, n: step.n, url });
+          break;
+        } catch {
+          if (tries === 3) throw new Unclear("The ticket was made, but the server did not record it. It is looked for again later.");
+        }
       return "Sent " + plan.ticket + " to " + plan.tracker + ": " + url;
     },
     /** Take one step, if there is one. Returns false when there was nothing to do. */

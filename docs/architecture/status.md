@@ -1,6 +1,6 @@
 # Status and known gaps
 
-As of 18 December 2026, `main` at the merge of pull request #7.
+As of 24 December 2026, on the branch `feat/motion-and-connectors`, not yet merged or deployed.
 
 ## Progress
 
@@ -20,7 +20,7 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | A1 | Connector contract in `packages/connectors`: types, event schema that refuses any field outside the contract, one HTTPS caller (timeout, size cap, no redirects, `Retry-After`, errors without address, token or answer), a fake service and one contract test run for every registered connector | none | On branch |
 | A2 | `xenon pull github owner/repo`: the newest code scanning analysis per tool and category on the branch, Dependabot and secret scanning alerts (`hide_secret=true`, the value never read) as one report; sources that are off are named unavailable; own read token `XENON_GITHUB_READ_TOKEN` | none | On branch, tested against a fake GitHub |
 | A3 | GitHub Action `actions/import`: sends SARIF as a follow-up by default, `import` only on purpose; skips with a note when there is no key (fork pull requests); job summary of still there, not seen and new; the CLI retries after a 409. Example workflow in `docs/examples/xenon.yml` | none | On branch, its script tested against a local server; never run on GitHub |
-| A4 | Gitleaks, OSV-Scanner and Checkov, on the host and in the sandbox, pinned by digest; repository ignore files (`.gitleaks.toml`, `.gitleaksignore`, `.checkov.yaml`, `osv-scanner.toml`) are deleted first and `gitleaks:allow` is ignored; OSV downloads its database with only the lockfiles in the box, then scans offline. Imports of ZAP and Nuclei keep findings apart by their URL query; `Cookie` and `Authorization` headers are now redacted | none | On branch; OSV-Scanner untested here (its image is on ghcr.io) |
+| A4 | Gitleaks, OSV-Scanner and Checkov, on the host and in the sandbox, pinned by digest; repository ignore files (`.gitleaks.toml`, `.gitleaksignore`, `.checkov.yaml`, `osv-scanner.toml`) are deleted first and `gitleaks:allow` is ignored; OSV downloads its database with only the lockfiles in the box, then scans offline. Imports of ZAP and Nuclei keep findings apart by their URL query; `Cookie` and `Authorization` headers are now redacted | none | On branch; all three passed sandbox runs |
 | B5, A5 | Events and webhooks: `hooks` and `outbox` (migration 0013), queued in the same batch as their change; sent after the answer, retried with backoff and `Retry-After` by a 5-minute Cron Trigger (Docker: every minute), given up after 8 tries and shown in Connect; URLs sealed with AES-GCM; plain webhooks signed with HMAC-SHA-256 and an event ID. Messages for Slack (escaped, `verbatim`), Discord (code spans, `allowed_mentions` empty, `wait=true`) and plain webhooks | `webhooks` | On branch; never sent to real Slack or Discord |
 | B6, A6 | Send approved tickets: `send-ticket` jobs (automatic, in `changing`), one per ticket and tracker (`exports`, migration 0014), only to trackers in the runner's projects.json, which it announces. The runner looks for a hashed marker first and, after a break, looks again instead of sending twice. GitHub Issues (list, not search; public repositories refused unless allowed), Jira Cloud (ADF, label marker) and Linear (GraphQL, errors read from 200 answers) | `tickets` | On branch; tested against fakes only |
 | B4 | Probes from the web: `set-probe` (gate `approve`) with the host, finding and whole probe in the plan and zero commits; the runner checks the passkey signature itself, validates the probe with the same schema, accepts only hosts in its projects.json and keeps it in `site-probes`; projects.json wins for the same finding; at most 20 probes from both | `sites` | On branch |
@@ -28,7 +28,9 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 | A7 | GitLab: merge requests in the shape of `github.ts`, chosen by the remote's host; refusals are a `Refused` error type instead of GitHub's wording; findings from a job artifact (SARIF or GitLab's report, only known fields read) with `xenon pull gitlab`; the never-a-second-pull-request test passes through the GitLab client | none | On branch; tested against a fake GitLab only |
 | A8 | MCP `list_sites`, `get_site_results`, `check_site` through client-key routes `GET /api/sites` and `POST /api/check-site` (sites already added only, 10 minutes apart, never adding, removing or switching one on); triage tool `site_results` with aliased hosts, as context only; the fix agent may suggest a probe, kept as a draft (`fixes.probe`, migration 0015) until a person asks and signs it through B4 | none | On branch. Real providers, a real GitHub pull request and a real public site were not run |
 
-**Checks at this commit:** `npm test` 178 passed and 1 skipped (jsdom is optional); `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server, on local Workers and against the deployed instance.
+**Checks at this commit:** `npm test` with Docker 252 passed and 1 skipped; `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server and on local Workers; the Docker image builds and answers its health check.
+
+**Fixed before release:** the 19 December branch would not have started on Workers (a string exported from the entry module), and every webhook and DNS proof would have failed there (`redirect: "error"`). Node tests could not see either; both now have a test. OSV-Scanner also reported paths inside its sandbox instead of the repository; its sandbox test, never run before, now passes.
 
 **Deployed instance:** D1 schema at migration 0010. All seven flags are on. Checkpoints publish nothing yet, because no signing key and no target repository or log are configured.
 
@@ -46,11 +48,9 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 
 - **Large real reports.** The samples are the tools' own small test outputs. A CodeQL or Trivy report from a large public project, several megabytes, was not imported. ZAP's sample is hand-written in the shape of its template, not a real scan.
 - **Pulling from real GitHub.** `xenon pull github` was tested only against a fake of the REST API.
-- **OSV-Scanner in the sandbox.** Its image could not be pulled here, so its sandbox test has never passed; the image path `/osv-scanner` and the offline database flow are from its documentation. Gitleaks and Checkov passed real sandbox runs.
 - **Real Slack and Discord.** Messages were checked against their documented formats only; none was sent to a real channel.
 - **Real trackers.** No ticket was sent to a real GitHub, Jira or Linear.
 - **Real GitLab.** Merge requests and artifacts were tested against a fake of the REST API only.
-- **CI on GitHub.** The workflow and its Docker check ran here by hand, step by step, but never on GitHub Actions.
 - **Probe now against a real site.** As with every site check: a local fake HTTPS site in tests, and in `tests/runner.live.ts` a real runner that refuses a host missing from its projects.json.
 
 - **Real models.** `tests/providers.live.ts` exists and reports per model, but it was never run: it needs keys and costs money.
@@ -68,7 +68,6 @@ As of 18 December 2026, `main` at the merge of pull request #7.
 - **Merge and deploy by the agent.** A person merges and deploys. Xenon only observes both.
 - **Server-side proof of site ownership by file.** The server checks a DNS proof itself (TXT through DNS over HTTPS), but takes the runner's word for a file proof, since it never opens addresses people type.
 - **Streaming in the screens.** Adapters support it; answers arrive as tool calls.
-- **Continuous integration.** Tests run by hand.
 - **Checking what a cloud token may do.** The runner only refuses two equal values.
 - **Hiding tokens from Docker.** They are kept out of command lines but are visible through `docker inspect` while a command runs.
 

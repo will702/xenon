@@ -35,7 +35,7 @@ export const issues = (o: Options = {}): Connector => {
         const meta = z.object({ private: z.boolean() }).parse((await call(`/repos/${repo}`)).json());
         // Anyone can read a public repository's issues, and the problem is not fixed yet.
         if (!meta.private && o.config?.allowPublic !== true)
-          throw new ConnectorError("GitHub", "issues of " + repo + " are public. Set allowPublic for this tracker if everyone may read open problems.");
+          throw new ConnectorError("GitHub", "issues of " + repo + " are public. Set allowPublic for this tracker if everyone may read open problems.", 403);
         const made = issue.parse((await call(`/repos/${repo}/issues`, { title: summary(t), body: lines(t, marker).join("\n") })).json());
         return { url: made.html_url };
       },

@@ -95,7 +95,7 @@ async function resolve(host: string): Promise<string[]> {
 export async function txt(name: string): Promise<string[][]> {
   const res = await fetch("https://cloudflare-dns.com/dns-query?type=TXT&name=" + encodeURIComponent(name), {
     headers: { accept: "application/dns-json" },
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.timeout(5000),
   });
   if (!res.ok) throw new ProviderError("address");

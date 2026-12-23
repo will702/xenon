@@ -33,6 +33,8 @@ export type Request = {
   timeout?: number;
   /** Bytes of the answer that are read at most. */
   max?: number;
+  /** Only the status matters: the answer's body is dropped unread. */
+  statusOnly?: boolean;
   signal?: AbortSignal;
 };
 const wait = (header: string | null, now = Date.now()) => {
@@ -70,7 +72,8 @@ export async function http(r: Request): Promise<{ status: number; headers: Heade
   try {
     res = await (r.send ?? fetch)(url, {
       method: r.method ?? (r.body === undefined ? "GET" : "POST"),
-      redirect: "error",
+      // Workers has no "error". "manual" hands back the 3xx, refused below.
+      redirect: "manual",
       signal,
       headers: {
         "user-agent": "xenon",
@@ -95,7 +98,8 @@ export async function http(r: Request): Promise<{ status: number; headers: Heade
     await res.body?.cancel().catch(() => {});
     throw new ConnectorError(r.service, "answered " + res.status + ".", res.status);
   }
-  const text = await capped(res, r.max ?? 1 << 20, r.service);
+  if (r.statusOnly) await res.body?.cancel().catch(() => {});
+  const text = r.statusOnly ? "" : await capped(res, r.max ?? 1 << 20, r.service);
   return {
     status: res.status,
     headers: res.headers,

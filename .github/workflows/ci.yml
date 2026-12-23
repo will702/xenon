@@ -44,3 +44,26 @@ jobs:
         run: npx vitest run --reporter=verbose
         env:
           JSDOM_PATH: jsdom
+  # The built app in a real browser, on the Node server: workflow, CSP, motion and widths.
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Browser workflow
+        run: |
+          node apps/server/main.ts &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:8787/api/health && break; sleep 0.2; done
+          node tests/live.ts
+        env:
+          DATA_DIR: ${{ runner.temp }}/data
+          RATE_LIMIT: "1000"

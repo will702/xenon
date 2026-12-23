@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { connectors, event } from "../packages/connectors/index.ts";
 import { deliver, tries } from "../apps/api/events.ts";
 import { erase } from "../apps/api/space.ts";
+import { purge } from "../apps/api/index.ts";
 import { harness, jar } from "./harness.ts";
 import { passkey } from "./passkey.ts";
 import { examples } from "./connectors.test.ts";
@@ -159,4 +160,43 @@ it("writes a message for every event and target, where nothing outside can becom
       }
       if (target === "webhook") expect(body).toEqual(e);
     }
+});
+it("leases each row at its own time, takes a few per hook, and does not mind a large answer", async () => {
+  let answer: Answer = { status: 500 };
+  const t = await setup(() => answer);
+  await t.add("webhook", plainUrl);
+  for (let i = 0; i < 5; i++) await t.web.go("import", { version: (await t.state()).version, report: t.report("x" + i) });
+  await settle();
+  const due = () => t.h.db.prepare("UPDATE outbox SET next=1").run();
+  const posts = () => t.out.seen.filter((r) => r.method === "POST").length;
+  due();
+  const before = posts();
+  await deliver(t.h.env as never, { limit: 100 });
+  expect(posts() - before).toBe(3);
+  // More than the 64 KB the connectors read: the receiver has it all the same.
+  answer = { status: 200, text: "x".repeat(1 << 20) };
+  due();
+  await deliver(t.h.env as never, { space: t.space });
+  expect(t.row("SELECT count(*) n FROM outbox WHERE status='sent'").n).toBe(5);
+});
+it("forgets old deliveries, and adds no hook when its log entry cannot be written", async () => {
+  const t = await setup();
+  await t.add("webhook", plainUrl);
+  await t.web.go("import", { version: (await t.state()).version, report: t.report("x") });
+  await settle();
+  // Someone else writes between reading the workspace and adding the hook.
+  const db = t.h.env.DB,
+    batch = db.batch.bind(db);
+  db.batch = (async (list: D1PreparedStatement[]) => {
+    db.batch = batch;
+    t.h.db.prepare("UPDATE spaces SET version=version+1 WHERE id=?").run(t.space);
+    return batch(list);
+  }) as typeof db.batch;
+  expect((await t.add("slack", slackUrl)).status).toBe(409);
+  expect(t.row("SELECT count(*) n FROM hooks WHERE kind='slack'").n).toBe(0);
+  await purge(t.h.env as never, Date.now() + 29 * 86400000);
+  expect(t.row("SELECT count(*) n FROM outbox").n).toBe(1);
+  await purge(t.h.env as never, Date.now() + 31 * 86400000);
+  // Last, since this far ahead the session has expired too.
+  expect(t.row("SELECT count(*) n FROM outbox").n).toBe(0);
 });

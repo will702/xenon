@@ -78,7 +78,8 @@ export async function scanWork(name: Scanner, work: Work, signal?: AbortSignal):
       // 128: none of the files names a package, so there is nothing to look up.
       if (r.code === 128) return { tool: { driver: { name } }, results: [] };
       if (!ok.includes(r.code)) throw Error(name + " failed with exit code " + r.code + ".");
-      return scanners[name].convert(r.output);
+      // It names files by their place in the box, not in the repository.
+      return scanners[name].convert(r.output.replace(/(file:\/\/)?\/work\/code\//g, ""));
     }
     if (name === "gitleaks") {
       command = ["gitleaks", "dir", ".", "--report-format", "sarif", "--report-path", "-", "--redact", "--no-banner", "--exit-code", "0", "--ignore-gitleaks-allow", "--log-level", "error"];

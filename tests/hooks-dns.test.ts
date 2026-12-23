@@ -34,3 +34,22 @@ it("refuses a webhook whose name leads to a private address, without connecting"
     local.close();
   }
 });
+it("reads TXT records without asking Workers for a redirect mode it refuses", async () => {
+  const { txt } = await import("../packages/providers/address.ts");
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (_: string, init: RequestInit) => {
+    if (init.redirect === "error") throw new TypeError("Invalid redirect value");
+    return Response.json({ Answer: [{ type: 16, data: '"to" "ken"' }] });
+  }) as typeof fetch;
+  try {
+    expect(await txt("_xenon.example.com")).toEqual([["to", "ken"]]);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+it("exports from the Worker's entry only what the Workers runtime accepts", async () => {
+  // A string or number here stops the Worker from starting, which only workerd notices.
+  const entry = await import("../apps/api/index.ts");
+  for (const [name, value] of Object.entries(entry))
+    expect(["function", "object"], name).toContain(typeof value);
+});

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
 import { place, plural, request, verdictFor, verdicts, type Sync } from "./lib.ts";
 import { Level } from "./parts.tsx";
+import { useFlipList } from "./motion.ts";
 
 export function Tickets({
   state,
@@ -18,6 +19,8 @@ export function Tickets({
   const trackers = useTrackers(state);
   const open = state.tickets.filter((t) => !t.done),
     done = state.tickets.filter((t) => t.done);
+  const board = useRef<HTMLDivElement>(null);
+  useFlipList(board, [...open, "|", ...done].map((t) => (typeof t === "string" ? t : t.ticket)).join());
   const list = (rows: View["tickets"]) =>
     rows.map((t) => {
       // Finding IDs restart with each import, so verdicts only fit this report.
@@ -26,7 +29,7 @@ export function Tickets({
           ? verdictFor(state.verification, t.finding.id)
           : undefined;
       return (
-        <article key={t.ticket} className="ticket">
+        <article key={t.ticket} data-flip-id={t.ticket} className="ticket">
           <div>
             <p className="ticket-id">{t.ticket}</p>
             <Level level={t.finding.level} />
@@ -95,13 +98,15 @@ export function Tickets({
           No tickets yet. <a href="#console/review">Review proposals</a>
         </p>
       )}
-      {open.length > 0 && <section aria-label="Open tickets">{list(open)}</section>}
-      {done.length > 0 && (
-        <section aria-labelledby="fixed-title">
-          <h2 id="fixed-title">Confirmed fixed</h2>
-          {list(done)}
-        </section>
-      )}
+      <div ref={board} className="board">
+        {open.length > 0 && <section aria-label="Open tickets">{list(open)}</section>}
+        {done.length > 0 && (
+          <section aria-labelledby="fixed-title">
+            <h2 id="fixed-title">Confirmed fixed</h2>
+            {list(done)}
+          </section>
+        )}
+      </div>
     </>
   );
 }

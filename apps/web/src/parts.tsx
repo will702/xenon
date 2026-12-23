@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Check, Copy } from "@phosphor-icons/react";
 import type { Finding } from "../../../packages/reports/index.ts";
 import { levels, place } from "./lib.ts";
+import { pulse, useFlipList } from "./motion.ts";
 
 export function Wordmark() {
   return (
@@ -29,15 +30,17 @@ export function Code({ title, children }: { title: string; children: string }) {
         <button
           type="button"
           className="text-button"
-          onClick={() =>
+          onClick={(e) => {
+            const button = e.currentTarget;
             navigator.clipboard?.writeText(children).then(
               () => {
+                pulse(button);
                 setCopied(true);
                 setTimeout(() => setCopied(false), 1600);
               },
               () => {},
-            )
-          }
+            );
+          }}
         >
           {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
           {copied ? "Copied" : "Copy"}
@@ -59,11 +62,13 @@ export function Findings({
   status?: (f: Finding) => ReactNode;
   empty: string;
 }) {
+  const list = useRef<HTMLUListElement>(null);
+  useFlipList(list, rows.map((f) => f.key).join());
   if (!rows.length) return <p className="empty">{empty}</p>;
   return (
-    <ul className="rows">
+    <ul className="rows" ref={list}>
       {rows.map((f) => (
-        <li key={f.key}>
+        <li key={f.key} data-flip-id={f.key}>
           <button type="button" className="row" onClick={() => onOpen(f)}>
             <Level level={f.level} />
             <span className="row-main">

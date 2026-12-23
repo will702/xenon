@@ -99,6 +99,8 @@ app.use(
 );
 app.use("/api/*", async (c, next) => {
   c.header("Cache-Control", "no-store");
+  // _headers covers only static files on Cloudflare.
+  c.header("X-Content-Type-Options", "nosniff");
   const origin = c.req.header("Origin");
   if (origin && origin !== new URL(c.req.url).origin)
     throw new HTTPException(403, { message: "Requests from another site are refused." });
@@ -441,15 +443,17 @@ export async function purge(
   }
   await env.DB.prepare("DELETE FROM sessions WHERE expires<=?").bind(now).run();
   await env.DB.prepare("DELETE FROM challenges WHERE expires<=?").bind(now).run();
+  await env.DB.prepare("DELETE FROM outbox WHERE status!='pending' AND created<=?").bind(now - 30 * 86400000).run();
   return results.length;
 }
 /** The Cron Trigger that only retries deliveries. Must match wrangler.jsonc. */
-export const retries = "*/5 * * * *";
+const retries = "*/5 * * * *"; // Not exported: Workers rejects a non-handler export from the entry module.
 export default {
   fetch: app.fetch,
   async scheduled(event, env, ctx) {
     // Every few minutes only for deliveries; cleaning and checkpoints stay daily.
-    ctx.waitUntil(deliver(env, { limit: 100 }).then((n) => n && console.log("delivered", n)));
+    // Twelve keeps one run within the subrequest and query limits of a free account.
+    ctx.waitUntil(deliver(env, { limit: 12 }).then((n) => n && console.log("delivered", n)));
     if (event.cron === retries) return;
     ctx.waitUntil(purge(env).then((n) => console.log("purge", n)));
     ctx.waitUntil(checkpoint(env).then((n) => console.log("checkpoints", n)));

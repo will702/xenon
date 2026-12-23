@@ -51,13 +51,13 @@ Keenam tahap pengembangan sudah di-merge ke `main`. Rincian lengkap ada di [docs
 **Belum diverifikasi dengan layanan sungguhan:**
 - Model sungguhan dari dua penyedia (perlu kunci API, berbayar). Yang lolos adalah model tiruan lewat keempat adapter.
 - Pull request GitHub sungguhan lewat runner, situs publik sungguhan, dan akun Cloudflare sungguhan dengan state jarak jauh.
-- Mematikan proses runner di tengah pull request atau `terraform apply`. Tes hanya meniru hasil yang hilang setelah aksi.
+- Mematikan proses runner di tengah `terraform apply` dengan state jarak jauh. Di tengah pull request sudah diuji dengan `SIGKILL`.
+- Webhook ke Slack atau Discord sungguhan, dan tiket ke GitHub, Jira atau Linear sungguhan.
 - Pendaftaran passkey di server yang sudah di-deploy.
 
 **Belum dibuat:**
 - Gerbang ketik-nama untuk hapus data, rotasi rahasia, IAM dan DNS. Lewat Terraform, semua itu memakai persetujuan passkey atas rencana persis.
 - Merge dan deploy oleh agen: manusia yang melakukannya, Xenon hanya mengamati.
-- CI. Tes dijalankan dengan tangan.
 - Checkpoint publik perlu kunci dan repositori tujuan; tanpa itu tidak ada yang diterbitkan.
 
 **Batas yang disengaja** (kontainer bukan mesin virtual, deteksi rahasia berbasis pola, kode Terraform yang di-merge bisa membaca token) ada di [threat-model.md](docs/architecture/threat-model.md).
@@ -488,6 +488,8 @@ node tests/runner.live.ts
 node tests/providers.live.ts
 wrangler deploy --dry-run
 ```
+
+CI menjalankan build, seluruh tes dan alur peramban pada setiap pull request. Langkah rilis dan cara mundur ada di [docs/release.md](docs/release.md).
 
 Untuk penerapan terpisah, buat D1 dengan `wrangler d1 create xenon`, ganti `database_id` di wrangler.jsonc dengan ID hasilnya, dan buat bucket privat melalui `wrangler r2 bucket create xenon-reports`. Terapkan `wrangler d1 migrations apply DB --remote`, jalankan `npm run build` dan `wrangler deploy`. Atur rahasia menggunakan `wrangler secret put GEMINI_API_KEY`, dan `XENON_SECRET`, `XENON_CHECKPOINT_KEY` serta `XENON_CHECKPOINT_TOKEN` sesuai fitur yang diaktifkan. Pastikan konfigurasi nama sumber daya, kuota, kunci dan izin sesuai akun. Periksa sesi baru, mode agen, alur persetujuan dan perbandingan pada URL publik sebelum menyerahkan.
 

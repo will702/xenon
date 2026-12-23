@@ -9,6 +9,7 @@ import type { Seen } from "./services.ts";
 import { allowed } from "../packages/policy/index.ts";
 import { limiter } from "../apps/server/bindings.ts";
 import { deliver } from "../apps/api/events.ts";
+import { erase } from "../apps/api/space.ts";
 import { parse } from "../packages/reports/index.ts";
 import { normalize } from "../packages/reports/normalize.ts";
 import { service } from "./services.ts";
@@ -1230,6 +1231,46 @@ it("sends an approved ticket once, even after two clicks or a break after it was
   for (const actor of ["client", "owner", "runner", "agent:triage"] as const) expect(allowed(actor, "send-ticket"), actor).toBe(false);
   expect(allowed("runner", "exported")).toBe(true);
 });
+it("reports a refused ticket at once, and looks again when a made one could not be recorded", async () => {
+  const s = await setup();
+  let open = true,
+    lost = false;
+  const made: { body: string; html_url: string }[] = [];
+  const gh = service((r: Seen) => {
+    if (r.url.pathname === "/repos/o/r") return { json: { private: !open } };
+    if (r.method === "POST") {
+      made.push({ ...JSON.parse(r.body), html_url: "https://github.com/o/r/issues/1" });
+      return { json: made.at(-1) };
+    }
+    return { json: made };
+  });
+  Object.assign(s.projects.shop, project.parse({ ...s.projects.shop, trackers: { team: { kind: "issues", target: "o/r", token: "XENON_ISSUES_TOKEN" } } }));
+  const call: Call = async (what, b) => (what === "exported" && lost ? Promise.reject(Error("timed out")) : s.call(what, b));
+  const r = supervisor({ me: s.me, call, home: s.home, projects: s.projects, env: { XENON_ISSUES_TOKEN: "tok" }, send: gh.send, log: () => {} });
+  let state = await read(await s.web.go("state"));
+  await s.web.go("analyze", { version: state.version });
+  state = await read(await s.web.go("state"));
+  const d = state.run.drafts[0];
+  await s.web.go("decide", { version: state.version, id: d.id, status: "approved", owner: "Backend", action: d.action, check: d.check });
+  await r.announce();
+  const step = () => s.h.db.prepare("SELECT status,output FROM steps WHERE action='send-ticket' ORDER BY rowid DESC LIMIT 1").get() as { status: string; output: string };
+  await s.web.go("jobs/send-ticket", { ticket: "TK-1", tracker: "team" });
+  await r.once();
+  expect(step()).toMatchObject({ status: "failed", output: expect.stringContaining("allowPublic") });
+  open = false;
+  lost = true;
+  await s.web.go("jobs/send-ticket", { ticket: "TK-1", tracker: "team" });
+  await r.once();
+  expect(step().status).toBe("running");
+  s.h.db.exec("UPDATE steps SET lease=1");
+  await sweep(s.h.env.DB, s.me.space, Date.now());
+  await r.recover();
+  expect(made).toHaveLength(1);
+  expect((await read(await s.web.go("jobs"))).exports).toEqual([expect.objectContaining({ ticket: "TK-1", url: made[0].html_url })]);
+  // The list goes with the workspace.
+  await erase(s.h.env as never, s.me.space);
+  expect(s.h.db.prepare("SELECT count(*) n FROM exports").get()!.n).toBe(0);
+});
 /** B4: probes written on the web, kept only after a passkey signed that exact probe. */
 it("keeps a probe from the web only with a passkey signature over it, and uses it in checks", async () => {
   const t = await probing();
@@ -1257,6 +1298,21 @@ it("keeps a probe from the web only with a passkey signature over it, and uses i
     expect((await t.r.check("shop")).results.map((r) => r.check)).not.toContain("Fix XE-9");
     for (const actor of ["client", "owner", "runner", "agent:fix"] as const) expect(allowed(actor, "set-probe"), actor).toBe(false);
     expect((await t.s.post("set-probe", { host: "shop.example.com", finding: "X", probe: null }, t.s.me.key)).status).toBe(403);
+  } finally {
+    t.site.close();
+  }
+});
+it("settles a probe that broke off, so its job does not stay open", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const { job } = await read(await t.s.web.go("jobs/set-probe", { host: "shop.example.com", finding: "XE-9", probe: { path: "/admin", status: 404 } }));
+    await t.s.approve(job);
+    const dies: Call = async (what, b) => (what === "finish" ? Promise.reject(Error("killed")) : t.s.call(what, b));
+    await t.boss(dies).once();
+    t.s.h.db.exec("UPDATE steps SET lease=1");
+    await t.r.recover();
+    expect(t.job(job)).toBe("done");
   } finally {
     t.site.close();
   }
@@ -1494,6 +1550,9 @@ it("lets a client key read sites and start a check, slowly, but never change a s
     expect(soon.status).toBe(409);
     expect((await read(soon)).error).toContain("minutes ago");
     expect((await as("check-site", { host: "other.example.com" })).status).toBe(400);
+    // A check that never reported anything counts too.
+    t.s.h.db.prepare("UPDATE sites SET checked=NULL").run();
+    expect((await as("check-site", { host: "shop.example.com" })).status).toBe(409);
     // Adding, removing or switching a site stays with a passkey.
     for (const step of ["add-site", "drop-site", "switch-site", "check-now"]) expect((await as("jobs/" + step, { host: "shop.example.com", on: true })).status, step).toBe(401);
   } finally {
