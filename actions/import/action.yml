@@ -1,0 +1,33 @@
+name: Xenon import
+description: Send a SARIF report to Xenon as a follow-up (default) or as the new active report.
+inputs:
+  file:
+    description: Path to a SARIF 2.1.0 file.
+    required: true
+  url:
+    description: Address of the Xenon server, https only.
+    required: true
+  key:
+    description: A Xenon client key from Connect, from GitHub Secrets. It can import, analyze and compare, nothing more.
+    required: false
+    default: ""
+  mode:
+    description: >-
+      follow-up compares with the active report and keeps every decision.
+      import replaces the active report and drops its analysis, decisions and chat; choose it on purpose.
+    required: false
+    default: follow-up
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+    - name: Send the report to Xenon
+      shell: bash
+      env:
+        INPUT_FILE: ${{ inputs.file }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_MODE: ${{ inputs.mode }}
+      run: bash "$GITHUB_ACTION_PATH/run.sh"

@@ -3,7 +3,10 @@ import { HTTPException } from "hono/http-exception";
 import { generateAuthenticationOptions } from "@simplewebauthn/server";
 import { z } from "zod";
 import { gate } from "../../packages/policy/index.ts";
-import { cancel, sweep } from "../../packages/jobs/index.ts";
+import { cancel, create, prepare, sweep } from "../../packages/jobs/index.ts";
+import { probe } from "../../packages/runner/probe.ts";
+/** The commit an approval names when there is none. */
+const none = "0".repeat(40);
 import {
   approvalChallenge,
   approvalText,
@@ -14,9 +17,27 @@ import { clean } from "../../packages/reports/index.ts";
 import { sha256 } from "../../packages/shared/seal.ts";
 import { check, demand, locate, signed, site } from "./account.ts";
 import { change } from "./space.ts";
+import type { State } from "../../packages/shared/state.ts";
+/** As a runner reports them. */
+export type Tracker = { name: string; kind: "issues" | "jira" | "linear"; host: string; sharePath: boolean };
 import type { Env } from "./index.ts";
 /** An approval must be used this soon after it was asked for. */
 const life = 15 * 60000;
+/** A check started from the web. Long enough for three tries of one lease each. */
+const checkTime = 45 * 60000;
+/** Results so far that are older than this belong to a check that is gone. */
+const stale = 60000;
+/** A runner that has not asked for work this long is probably not running. */
+const quiet = 2 * 60000;
+/** Open site checks of one host, so they can be found again or called off. */
+const openChecks = (db: D1Database, space: string, host: string) =>
+  db
+    .prepare(
+      `SELECT j.id,j.status,j.runner FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0
+       WHERE j.space=? AND j.kind='check-site' AND j.status IN ('queued','running','unknown') AND s.plan=? ORDER BY j.created`,
+    )
+    .bind(space, host)
+    .all<{ id: string; status: string; runner: string | null }>();
 const refuse = (message: string, status: 400 | 401 | 409 = 400) =>
   new HTTPException(status, { message });
 type Pending = {
@@ -36,8 +57,49 @@ export const jobsOn = (env: Env) =>
 /** Production checks need a runner, so they also need jobs. */
 export const sitesOn = (env: Env) =>
   jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "sites");
+/** Sending approved tickets to a tracker, through a runner. */
+export const ticketsOn = (env: Env) =>
+  jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "tickets");
+/** A ticket's URL is shown as a link only on the host its kind of tracker lives on. */
+export const trackerHost = (kind: string, url: string) => {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "https:" || u.port || u.username) return false;
+    return kind === "issues" ? u.host === "github.com" : kind === "jira" ? /^[\w-]+\.atlassian\.net$/.test(u.host) : kind === "linear" ? u.host === "linear.app" : false;
+  } catch {
+    return false;
+  }
+};
 export const infraOn = (env: Env) =>
   jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "infra");
+/**
+ * Start a check of a site on the runner that knows it, or give back the one already open.
+ * `gap`: how long after the last check another may start (for client keys).
+ */
+export async function startCheck(db: D1Database, space: string, host: string, now: number, gap = 0) {
+  const known = await db
+    .prepare("SELECT s.enabled,s.runner,s.checked,r.name,r.seen FROM sites s LEFT JOIN runners r ON r.id=s.runner AND r.space=s.space WHERE s.space=? AND s.host=?")
+    .bind(space, host)
+    .first<{ enabled: number; runner: string | null; checked: number | null; name: string | null; seen: number | null }>();
+  if (!known) throw refuse("That site is not in this workspace. Add it first.");
+  if (!known.enabled) throw refuse("Checks of " + host + " are turned off. Turn them on first.");
+  if (!known.runner || !known.name)
+    throw refuse("No runner knows " + host + " yet. Add it to a project's site in projects.json and run `xenon runner start`.", 409);
+  const runner = { id: known.runner, name: known.name, online: now - (known.seen ?? 0) < quiet };
+  // One open check per site: a second click gets the first one back.
+  const again = async () => (await openChecks(db, space, host)).results[0];
+  const before = await again();
+  if (before) return { job: before.id, status: before.status, again: true, runner };
+  if (gap && known.checked && now - known.checked < gap)
+    throw refuse(host + " was checked " + Math.ceil((now - known.checked) / 60000) + " minutes ago. Wait " + Math.ceil(gap / 60000) + " minutes between checks.", 409);
+  const job = await create(db, space, {
+    kind: "check-site", repository: "", domain: host, environment: "production",
+    steps: [{ action: "check-site", plan: host }], ms: checkTime, runner: known.runner, alone: true,
+  }, now);
+  const after = job ? undefined : await again();
+  if (!job && !after) throw refuse("This check could not be started. Try again.", 409);
+  return { job: job ?? after!.id, status: job ? "queued" : after!.status, again: !job, runner };
+}
 export const jobs = new Hono<{ Bindings: Env }>();
 jobs.all("/:step?", async (c) => {
   const step = c.req.param("step") ?? "jobs";
@@ -51,6 +113,21 @@ jobs.all("/:step?", async (c) => {
     now = Date.now();
   demand(session, step === "approve-options" ? "approve" : step);
   const { user } = session!;
+  // Asked every two seconds during a check, so it only reads: no sweep, which writes.
+  if (c.req.method === "GET" && step === "site-progress") {
+    if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
+    const { results } = await db
+      .prepare("SELECT host,checked,progress FROM sites WHERE space=? ORDER BY created")
+      .bind(row.id)
+      .all<{ host: string; checked: number | null; progress: string | null }>();
+    return c.json({
+      sites: results.map(({ progress, ...s }) => {
+        const p = progress ? (JSON.parse(progress) as { at: number; results: unknown[] }) : undefined;
+        // A runner that was killed leaves its last results behind; after a minute they are old.
+        return { ...s, progress: p && now - p.at < stale ? p : null };
+      }),
+    });
+  }
   await sweep(db, row.id, now);
   if (c.req.method === "GET" && step === "jobs") {
     const list = await db
@@ -64,11 +141,11 @@ jobs.all("/:step?", async (c) => {
       .bind(row.id, JSON.stringify(list.results.map((j) => j.id)))
       .all<{ job: string; action: string }>();
     const runners = await db
-      .prepare("SELECT id,name,created,seen FROM runners WHERE space=? ORDER BY created")
+      .prepare("SELECT id,name,created,seen,trackers FROM runners WHERE space=? ORDER BY created")
       .bind(row.id)
       .all();
     const fixes = await db
-      .prepare("SELECT id,finding,branch,target,model,cause,summary,risk,reasons,stopped,verdict,created FROM fixes WHERE space=? ORDER BY created DESC LIMIT 20")
+      .prepare("SELECT id,finding,branch,target,model,cause,summary,risk,reasons,stopped,verdict,probe,created FROM fixes WHERE space=? ORDER BY created DESC LIMIT 20")
       .bind(row.id)
       .all<{ id: string }>();
     const proofs = await db
@@ -78,12 +155,17 @@ jobs.all("/:step?", async (c) => {
     const sites =
       sitesOn(c.env) &&
       (await db
-        .prepare("SELECT host,token,enabled,verified,how,checked,live,results FROM sites WHERE space=? ORDER BY created")
+        .prepare("SELECT host,token,enabled,verified,how,checked,live,results,runner FROM sites WHERE space=? ORDER BY created")
         .bind(row.id)
         .all<{ results: string | null }>());
+    const tickets = ticketsOn(c.env);
+    const exports = tickets
+      ? (await db.prepare("SELECT ticket,tracker,url,created FROM exports WHERE space=? ORDER BY created").bind(row.id).all()).results
+      : undefined;
     return c.json({
       version: row.version,
       infra: infraOn(c.env),
+      ...(tickets ? { exports } : {}),
       ...(sites ? { sites: sites.results.map((s) => ({ ...s, results: s.results ? JSON.parse(s.results) : [] })) } : {}),
       fixes: fixes.results.map((f) => ({ ...f, states: proofs.results.filter((p) => p.fix === f.id) })),
       runners: runners.results,
@@ -149,8 +231,10 @@ jobs.all("/:step?", async (c) => {
     const { host, on } = z.object({ host: z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name."), on: z.boolean().optional() }).parse(body);
     if (step === "switch-site" && on === false) {
       // Stop first: a busy log must not keep a check going.
-      const { meta } = await db.prepare("UPDATE sites SET enabled=0 WHERE space=? AND host=? AND enabled=1").bind(row.id, host).run();
+      const { meta } = await db.prepare("UPDATE sites SET enabled=0,progress=NULL WHERE space=? AND host=? AND enabled=1").bind(row.id, host).run();
       if (!meta.changes) throw refuse("The checks of that site are off already.");
+      // A check that is waiting does not start; one that runs sees the switch and stops.
+      for (const j of (await openChecks(db, row.id, host)).results) await cancel(db, row.id, j.id);
       const logged = await (await change(db, row, { json: row.data, event: "Site checks stopped · " + host, actor: "account" })).run();
       if (!logged.meta.changes) throw refuse("The checks are stopped, but the log changed meanwhile and does not show it.", 409);
       return c.json({ ok: true });
@@ -172,7 +256,68 @@ jobs.all("/:step?", async (c) => {
           : db.prepare("UPDATE sites SET enabled=1 WHERE space=? AND host=? AND" + mine).bind(row.id, host, row.id, evidence),
     ]);
     if (!logged.meta.changes) throw refuse("This workspace changed somewhere else. Try again.", 409);
+    if (step === "drop-site")
+      for (const j of (await openChecks(db, row.id, host)).results) await cancel(db, row.id, j.id);
     return c.json({ ok: true });
+  }
+  if (step === "check-now") {
+    if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
+    const { host } = z.object({ host: z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name.") }).parse(body);
+    return c.json(await startCheck(db, row.id, host, now));
+  }
+  if (step === "set-probe") {
+    if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
+    const input = z
+      .object({
+        // Chosen from the workspace's sites; the runner also needs it in its projects.json.
+        host: z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name."),
+        finding: z.string().min(1).max(50),
+        probe: probe.nullable(),
+      })
+      .parse(body);
+    const known = await db.prepare("SELECT runner FROM sites WHERE space=? AND host=? AND enabled=1").bind(row.id, input.host).first<{ runner: string | null }>();
+    if (!known) throw refuse("That site is not in this workspace, or its checks are off.");
+    if (!known.runner) throw refuse("No runner knows " + input.host + " yet.", 409);
+    const plan = JSON.stringify({ host: input.host, finding: input.finding, probe: input.probe });
+    const job = await create(db, row.id, {
+      kind: "set-probe", repository: "", domain: input.host, environment: "production",
+      steps: [{ action: "set-probe", plan }], ms: 86400000, runner: known.runner,
+    }, now);
+    if (!job) throw refuse("This workspace has too many open jobs.", 409);
+    // A probe has no commit; the approval still names one, so both are zeros.
+    await prepare(db, { job, n: 0, space: row.id }, { plan, base: none, target: none });
+    return c.json({ job, plan });
+  }
+  if (step === "send-ticket") {
+    if (!ticketsOn(c.env)) throw refuse("This server sends no tickets.");
+    const input = z.object({ ticket: z.string().regex(/^TK-\d{1,6}$/), tracker: z.string().regex(/^[\w.-]{1,40}$/) }).parse(body);
+    const t = (JSON.parse(row.data) as State).tickets.find((x) => x.ticket === input.ticket);
+    if (!t) throw refuse("That ticket does not exist.");
+    const sent = await db.prepare("SELECT url FROM exports WHERE space=? AND ticket=? AND tracker=?").bind(row.id, t.ticket, input.tracker).first<{ url: string }>();
+    if (sent) return c.json({ url: sent.url, again: true });
+    // Only a runner whose projects.json names this tracker can send to it.
+    const runners = (await db.prepare("SELECT id,trackers FROM runners WHERE space=? AND trackers IS NOT NULL ORDER BY seen DESC").bind(row.id).all<{ id: string; trackers: string }>()).results;
+    const holder = runners
+      .map((r) => ({ id: r.id, tracker: (JSON.parse(r.trackers) as Tracker[]).find((x) => x.name === input.tracker) }))
+      .find((r) => r.tracker);
+    if (!holder?.tracker) throw refuse("No runner knows a tracker called " + input.tracker + ". Add it to projects.json and restart the runner.", 409);
+    // The ticket exactly as it is shown before sending. The path only where the owner allows it.
+    const plan = JSON.stringify({
+      tracker: input.tracker, ticket: t.ticket, finding: t.finding.id, level: t.finding.level,
+      action: t.action, check: t.check, owner: t.owner,
+      link: (c.env.XENON_ORIGIN ?? "") + "/",
+      ...(holder.tracker.sharePath ? { path: t.finding.path } : {}),
+    });
+    const job = await create(db, row.id, {
+      kind: "send-ticket", repository: "", domain: holder.tracker.host, environment: "",
+      steps: [{ action: "send-ticket", plan }], ms: 86400000, runner: holder.id, alone: true,
+    }, now);
+    const open = job ?? (await db
+      .prepare("SELECT j.id FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0 WHERE j.space=? AND j.kind='send-ticket' AND j.status IN ('queued','running','unknown') AND s.plan=?")
+      .bind(row.id, plan)
+      .first<{ id: string }>())?.id;
+    if (!open) throw refuse("The ticket could not be queued. Try again.", 409);
+    return c.json({ job: open, again: !job, plan });
   }
   if (step === "approve-options") {
     const input = z

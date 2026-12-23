@@ -4,6 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { approvalChallenge, approvalText, readApproval } from "../packages/jobs/approval.ts";
+import { claim, create, most, sweep } from "../packages/jobs/index.ts";
+import type { Seen } from "./services.ts";
+import { allowed } from "../packages/policy/index.ts";
+import { limiter } from "../apps/server/bindings.ts";
+import { deliver } from "../apps/api/events.ts";
+import { parse } from "../packages/reports/index.ts";
+import { normalize } from "../packages/reports/normalize.ts";
+import { service } from "./services.ts";
 import type { Fix } from "../packages/agent/fix.ts";
 import { github, type Pull } from "../packages/runner/github.ts";
 import { pullText } from "../packages/runner/pull.ts";
@@ -17,7 +25,7 @@ import { harness, jar } from "./harness.ts";
 import { passkey } from "./passkey.ts";
 import { site as fakeSite } from "./site.ts";
 const origin = "http://localhost";
-const on = { XENON_FEATURES: "accounts,jobs,sites,infra", XENON_ORIGIN: origin };
+const on = { XENON_FEATURES: "accounts,jobs,sites,infra,webhooks,tickets", XENON_ORIGIN: origin, XENON_SECRET: "s".repeat(40) };
 const read = async (res: Response) => (await res.json()) as any;
 const tops: string[] = [];
 afterEach(() => tops.splice(0).forEach((t) => rmSync(t, { recursive: true, force: true })));
@@ -950,4 +958,561 @@ it.skipIf(docker)("refuses unsafe configurations and shared tokens, and never re
   expect(t.ran.filter((c) => c.command === "terraform apply")).toHaveLength(1);
   expect((await t.s.jobs()).find((j) => j.id === second).steps[0].status).toBe("unknown");
   expect(t.s.logs.join()).toContain("Look at job");
+});
+
+/** B2: Probe now. A site that is proven, known to this runner and ready for a check from the web. */
+async function probing() {
+  const t = await inProduction(), r = t.boss();
+  expect((await t.add()).status).toBe(200);
+  t.runs(t.old, true);
+  await t.prove();
+  const now = (host = "shop.example.com") => t.s.web.go("jobs/check-now", { host });
+  const job = (id: string) => t.s.h.db.prepare("SELECT status FROM jobs WHERE id=?").get(id)!.status;
+  const step = (id: string) => t.s.h.db.prepare("SELECT status,output,attempts FROM steps WHERE job=?").get(id) as { status: string; output: string; attempts: number };
+  return { ...t, r, now, job, step };
+}
+it("starts a site check from the web on the runner that knows the site", async () => {
+  const t = await probing();
+  try {
+    // Nobody has asked about the site yet, so no runner is known for it.
+    const none = await t.now();
+    expect(none.status).toBe(409);
+    expect((await read(none)).error).toContain("No runner knows shop.example.com");
+    expect((await t.now("other.example.com")).status).toBe(400);
+    // patrol() and every check ask the server about the site, which names this runner.
+    await t.s.call("site", { host: "shop.example.com" });
+    expect((await t.row()).runner).toBe(t.s.me.id);
+    const first = await read(await t.now());
+    expect(first).toMatchObject({ status: "queued", again: false, runner: { id: t.s.me.id, name: "laptop", online: true } });
+    // A second click gets the same check back.
+    expect(await read(await t.now())).toMatchObject({ job: first.job, again: true });
+    const seen = t.site.seen.length;
+    expect(await t.r.once()).toBe(true);
+    expect(t.job(first.job)).toBe("done");
+    expect(t.step(first.job).output).toMatch(/^Checked shop\.example\.com: \d+ problems?, \d+ not known\.$/);
+    expect(t.site.seen.length).toBeGreaterThan(seen);
+    expect((await t.row()).checked).toBeTruthy();
+    // Done, so a new click starts a new check.
+    expect((await read(await t.now())).job).not.toBe(first.job);
+  } finally {
+    t.site.close();
+  }
+});
+it("lets only a signed-in person start a check, not a guest, a client key or a runner", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const ask = (headers: Record<string, string>) =>
+      t.s.h.app.request("http://localhost/api/jobs/check-now", {
+        method: "POST", body: JSON.stringify({ host: "shop.example.com" }), headers: { "content-type": "application/json", ...headers },
+      }, t.s.h.env);
+    expect((await ask({ authorization: "Bearer " + t.s.me.key })).status).toBe(401);
+    const { key } = await read(await t.s.web.go("key", { version: (await read(await t.s.web.go("state"))).version }));
+    expect((await ask({ authorization: "Bearer " + key })).status).toBe(401);
+    const guest = jar(t.s.h);
+    await guest.go("session", {});
+    expect((await guest.go("jobs/check-now", { host: "shop.example.com" })).status).toBe(401);
+    expect((await t.s.post("check-now", { host: "shop.example.com" }, t.s.me.key)).status).toBe(403);
+    for (const actor of ["owner", "client", "runner", "agent:triage", "agent:fix", "agent:code"] as const)
+      expect(allowed(actor, "check-now"), actor).toBe(false);
+    expect(allowed("account", "check-now")).toBe(true);
+    expect(t.s.h.db.prepare("SELECT count(*) n FROM jobs WHERE kind='check-site'").get()!.n).toBe(0);
+  } finally {
+    t.site.close();
+  }
+});
+it("checks only hosts in projects.json, whatever the server asks", async () => {
+  const t = await probing();
+  try {
+    const job = (await create(t.s.h.env.DB, t.s.me.space, {
+      kind: "check-site", repository: "", domain: "evil.example.com", environment: "production",
+      steps: [{ action: "check-site", plan: "evil.example.com" }], ms: 3600000, runner: t.s.me.id,
+    }))!;
+    const seen = t.site.seen.length;
+    expect(await t.r.once()).toBe(true);
+    expect(t.job(job)).toBe("failed");
+    expect(t.step(job).output).toBe("No project on this runner checks evil.example.com.");
+    expect(t.site.seen.length).toBe(seen);
+  } finally {
+    t.site.close();
+  }
+});
+it("tries a check again when the runner dies, then gives up after three tries", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const { job } = await read(await t.now());
+    const db = t.s.h.env.DB, space = t.s.me.space, lease = 10 * 60000;
+    let at = Date.now();
+    for (let i = 1; i <= most.tries; i++) {
+      // Taken, then nothing more: the runner was killed.
+      expect((await claim(db, space, t.s.me.id, lease, at))?.job).toBe(job);
+      expect(t.step(job).attempts).toBe(i);
+      at += lease + 1;
+    }
+    await sweep(db, space, at);
+    expect(t.job(job)).toBe("failed");
+    expect(t.step(job)).toMatchObject({ status: "failed", output: "No answer from the runner." });
+  } finally {
+    t.site.close();
+  }
+});
+it("does not let site checks hold up other jobs, and calls them off with Stop checks", async () => {
+  const t = await probing();
+  try {
+    const db = t.s.h.env.DB, space = t.s.me.space;
+    await t.s.call("site", { host: "shop.example.com" });
+    const { job } = await read(await t.now());
+    const other = () => create(db, space, { repository: "o/r", domain: "", environment: "", kind: "k", ms: 3600000, steps: [{ action: "test", plan: "1" }] });
+    for (let i = 0; i < most.jobs; i++) expect(await other()).toBeTruthy();
+    expect(await other()).toBeUndefined();
+    // Three open jobs do not stop a check from being started either.
+    expect(t.job(job)).toBe("queued");
+    expect((await t.s.web.go("jobs/switch-site", { host: "shop.example.com", on: false })).status).toBe(200);
+    expect(t.job(job)).toBe("cancelled");
+    expect((await read(await t.now())).error).toContain("turned off");
+  } finally {
+    t.site.close();
+  }
+});
+
+/** B3: results so far, while a check runs. */
+it("shows results while a check runs, without proof, log entry or a 429", async () => {
+  const t = await probing();
+  try {
+    // The budgets the server really uses, not the test harness's unlimited one.
+    Object.assign(t.s.h.env, { LIMIT: limiter(30, 60), RUNNER_LIMIT: limiter(300, 60) });
+    const progress = async () => (await read(await t.s.web.go("jobs/site-progress"))).sites[0].progress as { results: unknown[] } | null;
+    const seen: number[] = [], order: string[] = [];
+    let posts = 0;
+    const call: Call = async (step, body) => {
+      posts++;
+      const res = await t.s.post(step, body, t.s.me.key), out = await read(res);
+      if (!res.ok) throw Error(res.status + " " + out.error);
+      if (step === "site" && "progress" in body && body.progress) {
+        order.push("progress");
+        seen.push((await progress())?.results.length ?? 0);
+      }
+      if (step === "site-report") order.push("report");
+      return out;
+    };
+    // A site that answers slowly enough for a few rounds of results so far.
+    const r = supervisor({ me: t.s.me, call, home: t.s.home, projects: t.s.projects, hub: t.g.api, door: { ...t.site.door, pause: 40 }, log: () => {} });
+    const events = () => t.s.h.db.prepare("SELECT event FROM history ORDER BY rowid").all().map((e) => String(e.event).split(" · ")[0]);
+    const before = events().length;
+    const { results } = await r.check("shop");
+    // Results were visible on the web before the check was over.
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0]).toBeGreaterThan(0);
+    expect(seen[0]).toBeLessThan(results.length);
+    expect(order.indexOf("progress")).toBeLessThan(order.indexOf("report"));
+    // Not one request per result.
+    expect(seen.length).toBeLessThan(results.length / 2);
+    expect(posts).toBeLessThan(300);
+    expect(await progress()).toBeNull();
+    // Only the final report reaches the ledger, and nothing moved a fix on.
+    expect(events().slice(before)).toEqual(["Site ownership proven by file", "Site checked"]);
+    expect(t.s.h.db.prepare("SELECT count(*) n FROM proofs WHERE state IN ('deployed','production-verified')").get()!.n).toBe(0);
+  } finally {
+    t.site.close();
+  }
+});
+it("keeps results so far only while the proof holds, and clears them when stopped or old", async () => {
+  const t = await probing();
+  try {
+    const db = t.s.h.db;
+    const progress = async () => (await read(await t.s.web.go("jobs/site-progress"))).sites[0].progress;
+    const some = [{ check: "Certificate", ok: true, detail: "Trusted." }];
+    await t.s.call("site", { host: "shop.example.com", progress: some });
+    // probing() proved the site in the page, but no check has told the server yet.
+    expect(await progress()).toBeNull();
+    await t.r.check("shop");
+    await t.s.call("site", { host: "shop.example.com", progress: some });
+    expect(await progress()).toMatchObject({ results: some });
+    // A killed runner leaves them behind; after a minute they are not shown.
+    db.prepare("UPDATE sites SET progress=? WHERE host=?").run(JSON.stringify({ at: Date.now() - 61000, results: some }), "shop.example.com");
+    expect(await progress()).toBeNull();
+    await t.s.call("site", { host: "shop.example.com", progress: some });
+    expect((await t.s.web.go("jobs/switch-site", { host: "shop.example.com", on: false })).status).toBe(200);
+    expect(db.prepare("SELECT progress FROM sites").get()!.progress).toBeNull();
+    // Reading results so far writes nothing, unlike the full list.
+    const changes = () => db.prepare("SELECT total_changes() n").get()!.n;
+    const n = changes();
+    await t.s.web.go("jobs/site-progress");
+    expect(changes()).toBe(n);
+  } finally {
+    t.site.close();
+  }
+});
+
+/** B5: what the runner reports becomes events, and only new site problems do. */
+it("raises events for new site problems, approvals that wait, and fix states", async () => {
+  const t = await probing();
+  try {
+    const out = service(() => ({ status: 204 }));
+    Object.assign(t.s.h.env, { EGRESS: (u: string, i: RequestInit) => out.send(u, i) });
+    expect((await t.s.web.go("hooks/add", { kind: "webhook", url: "https://hooks.example.com/x", events: ["site.problem", "approval.waiting", "fix.state"] })).status).toBe(200);
+    const sent = async () => {
+      await new Promise((done) => setTimeout(done, 100));
+      await deliver(t.s.h.env as never);
+      return out.seen.splice(0).map((r) => JSON.parse(r.body));
+    };
+    const { results } = await t.r.check("shop");
+    const problems = (await sent()).filter((e) => e.type === "site.problem");
+    expect(problems.map((e) => e.check).sort()).toEqual(results.filter((r) => r.ok === false).map((r) => r.check).slice(0, 10).sort());
+    expect(problems.every((e) => e.host === "shop.example.com" && Object.keys(e).sort().join() === "check,created,host,id,link,type")).toBe(true);
+    // The same problems again are not news.
+    await t.r.check("shop");
+    expect((await sent()).filter((e) => e.type === "site.problem")).toEqual([]);
+    const { job } = await t.r.propose("shop", "xenon/f", "open-pr");
+    expect(await sent()).toEqual([expect.objectContaining({ type: "approval.waiting", job, action: "open-pr" })]);
+    await t.s.approve(job!);
+    await t.r.once();
+    expect((await sent()).map((e) => [e.type, e.finding, e.state])).toEqual([["fix.state", expect.stringMatching(/^XE-/), "proposed"]]);
+  } finally {
+    t.site.close();
+  }
+});
+
+/** B6: approved tickets to a tracker the runner's owner named, once each. */
+it("sends an approved ticket once, even after two clicks or a break after it was made", async () => {
+  const s = await setup();
+  let breakAfter = false;
+  const made: { title: string; body: string; url: string }[] = [];
+  const gh = service((r: Seen) => {
+    if (r.url.pathname === "/repos/o/r") return { json: { private: true } };
+    if (r.method === "POST") {
+      const b = JSON.parse(r.body);
+      made.push({ ...b, url: "https://github.com/o/r/issues/" + (made.length + 1) });
+      // Made, but the answer never arrives.
+      if (breakAfter) return { drop: true };
+      return { json: { html_url: made.at(-1)!.url, body: b.body } };
+    }
+    return { json: made.map((m) => ({ html_url: m.url, body: m.body })) };
+  });
+  Object.assign(s.projects.shop, project.parse({ ...s.projects.shop, trackers: { team: { kind: "issues", target: "o/r", token: "XENON_ISSUES_TOKEN" } } }));
+  const r = supervisor({ me: s.me, call: s.call, home: s.home, projects: s.projects, env: { XENON_ISSUES_TOKEN: "tok" }, send: gh.send, log: () => {} });
+  // Two approved tickets.
+  let state = await read(await s.web.go("state"));
+  await s.web.go("analyze", { version: state.version });
+  state = await read(await s.web.go("state"));
+  for (const d of state.run.drafts.slice(0, 2)) {
+    state = await read(await s.web.go("state"));
+    expect((await s.web.go("decide", { version: state.version, id: d.id, status: "approved", owner: "Backend", action: d.action, check: d.check })).status).toBe(200);
+  }
+  const send = (ticket: string, tracker = "team") => s.web.go("jobs/send-ticket", { ticket, tracker });
+  expect((await send("TK-1")).status).toBe(409);
+  await r.announce();
+  expect((await send("TK-1", "other")).status).toBe(409);
+  const [a, b] = await Promise.all([send("TK-1"), send("TK-1")]).then((x) => Promise.all(x.map(read)));
+  expect(a.job).toBe(b.job);
+  expect(a.plan).not.toContain("src/");
+  await r.once();
+  expect(made).toHaveLength(1);
+  expect(made[0].title).toMatch(/^TK-1: /);
+  expect(await read(await send("TK-1"))).toEqual({ url: "https://github.com/o/r/issues/1", again: true });
+  // The second one is made, then the connection breaks. It is looked for, not made again.
+  breakAfter = true;
+  await send("TK-2");
+  await r.once();
+  expect(made).toHaveLength(2);
+  const space = s.me.space, db = s.h.env.DB;
+  await sweep(db, space, Date.now() + 11 * 60000);
+  expect(String(s.h.db.prepare("SELECT status FROM steps WHERE action='send-ticket' ORDER BY rowid DESC LIMIT 1").get()!.status)).toBe("unknown");
+  breakAfter = false;
+  await r.recover();
+  expect(made).toHaveLength(2);
+  const exports = (await read(await s.web.go("jobs"))).exports;
+  expect(exports.map((e: any) => [e.ticket, e.url])).toEqual([["TK-1", "https://github.com/o/r/issues/1"], ["TK-2", "https://github.com/o/r/issues/2"]]);
+  // A ticket that was sent is not queued again.
+  const { job } = await read(await send("TK-1", "team"));
+  expect(job).toBeUndefined();
+  for (const actor of ["client", "owner", "runner", "agent:triage"] as const) expect(allowed(actor, "send-ticket"), actor).toBe(false);
+  expect(allowed("runner", "exported")).toBe(true);
+});
+/** B4: probes written on the web, kept only after a passkey signed that exact probe. */
+it("keeps a probe from the web only with a passkey signature over it, and uses it in checks", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const ask = (finding: string, probe: object | null) => t.s.web.go("jobs/set-probe", { host: "shop.example.com", finding, probe });
+    const { job } = await read(await ask("XE-9", { path: "/admin", status: 404 }));
+    // Nothing happens without the passkey.
+    expect(await t.r.once()).toBe(false);
+    await t.s.approve(job);
+    await t.r.once();
+    expect(t.step(job)).toMatchObject({ status: "done", output: "Probe for XE-9 on shop.example.com." });
+    const { results } = await t.r.check("shop");
+    expect(results.map((r) => r.check)).toEqual(expect.arrayContaining(["Fix XE-9", "Fix XE-101"]));
+    expect(t.site.seen.some((r) => r.url === "/admin")).toBe(true);
+    // projects.json wins for the same finding.
+    const same = (await read(await ask("XE-101", { path: "/other", status: 200 }))).job;
+    await t.s.approve(same);
+    await t.r.once();
+    expect(t.step(same).output).toContain("projects.json has one for this finding too");
+    // Removing goes the same way.
+    const gone = (await read(await ask("XE-9", null))).job;
+    await t.s.approve(gone);
+    await t.r.once();
+    expect((await t.r.check("shop")).results.map((r) => r.check)).not.toContain("Fix XE-9");
+    for (const actor of ["client", "owner", "runner", "agent:fix"] as const) expect(allowed(actor, "set-probe"), actor).toBe(false);
+    expect((await t.s.post("set-probe", { host: "shop.example.com", finding: "X", probe: null }, t.s.me.key)).status).toBe(403);
+  } finally {
+    t.site.close();
+  }
+});
+it("refuses a probe the server changed after it was signed, a host it does not check, and a 21st probe", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const ask = (finding: string, probe: object) => t.s.web.go("jobs/set-probe", { host: "shop.example.com", finding, probe });
+    const { job } = await read(await ask("XE-9", { path: "/harmless", status: 200 }));
+    await t.s.approve(job);
+    // A dishonest server swaps the path for one that deletes something.
+    const plan = JSON.stringify({ host: "shop.example.com", finding: "XE-9", probe: { path: "/delete?id=1", status: 200 } });
+    t.s.h.db.prepare("UPDATE steps SET plan=?,hash=? WHERE job=?").run(plan, await sha256(plan), job);
+    await t.r.once();
+    expect(t.step(job)).toMatchObject({ status: "failed", output: "There is no valid approval for this exact probe." });
+    expect(t.site.seen.some((r) => r.url.startsWith("/delete"))).toBe(false);
+    // A host this runner's projects.json does not name.
+    const db = t.s.h.env.DB, space = t.s.me.space;
+    const other = (await create(db, space, { kind: "set-probe", repository: "", domain: "evil.example.com", environment: "production", steps: [{ action: "set-probe", plan: JSON.stringify({ host: "evil.example.com", finding: "X", probe: { path: "/", status: 200 } }) }], ms: 3600000, runner: t.s.me.id }))!;
+    t.s.h.db.prepare("UPDATE steps SET base=?,target=? WHERE job=?").run("0".repeat(40), "0".repeat(40), other);
+    await t.s.approve(other);
+    await t.r.once();
+    expect(t.step(other).output).toBe("No project on this runner checks evil.example.com.");
+    // projects.json has one probe; nineteen from the web make twenty, the next is refused.
+    const site = t.s.projects.shop.site!;
+    Object.assign(site.probes, Object.fromEntries(Array.from({ length: 18 }, (_, i) => ["XE-" + (200 + i), { path: "/p" + i, status: 200 }])));
+    const last = (await read(await ask("XE-300", { path: "/last", status: 200 }))).job;
+    await t.s.approve(last);
+    await t.r.once();
+    expect(t.step(last).status).toBe("done");
+    const over = (await read(await ask("XE-301", { path: "/over", status: 200 }))).job;
+    await t.s.approve(over);
+    await t.r.once();
+    expect(t.step(over).output).toBe("A site can have 20 probes, from projects.json and the web together.");
+  } finally {
+    t.site.close();
+  }
+});
+/** B8: what the server checks itself, and turning infra off at every stage. */
+it("checks a DNS proof of ownership itself instead of taking the runner's word", async () => {
+  const t = await probing();
+  try {
+    const [{ token }] = (await read(await t.s.web.go("jobs"))).sites;
+    let records: string[][] = [];
+    Object.assign(t.s.h.env, { TXT: async (name: string) => (name === "_xenon.shop.example.com" ? records : []) });
+    const claim = () => t.s.post("site-proof", { host: "shop.example.com", how: "DNS" }, t.s.me.key);
+    expect((await claim()).status).toBe(403);
+    records = [["xenon-site=another-token"]];
+    expect((await claim()).status).toBe(403);
+    // A record split into strings counts as one.
+    records = [["xenon-site=", token]];
+    expect((await claim()).status).toBe(200);
+    expect((await t.row()).how).toBe("DNS");
+  } finally {
+    t.site.close();
+  }
+});
+it("refuses an infrastructure change at approval and while it runs once infra is turned off", async () => {
+  const s = await setup();
+  const plan = { action: "change-infrastructure", repository: "https://github.com/o/r", environment: "production", plan: "Terraform plan text", base: "a".repeat(40), target: "b".repeat(40) };
+  const { job } = await read(await s.post("propose", plan, s.me.key));
+  const env = s.h.env as unknown as { XENON_FEATURES: string };
+  const on = env.XENON_FEATURES;
+  const off = () => (env.XENON_FEATURES = on.replace(",infra", ""));
+  // Off before approving: the passkey is not even asked for.
+  off();
+  const [step] = (await s.jobs()).find((j) => j.id === job).steps;
+  expect((await s.web.go("jobs/approve-options", { job, n: 0, hash: step.hash })).status).toBe(400);
+  expect((await s.post("propose", plan, s.me.key)).status).toBe(403);
+  // On again, approved and taken by the runner; then off while it runs.
+  env.XENON_FEATURES = on;
+  await s.approve(job);
+  const taken = await read(await s.post("claim", {}, s.me.key));
+  expect(taken.step.action).toBe("change-infrastructure");
+  off();
+  const at = { job, n: 0 };
+  expect((await s.post("authorize", { ...at, live: { repository: plan.repository, domain: "", environment: "production", base: plan.base, target: plan.target } }, s.me.key)).status).toBe(403);
+  expect((await s.post("approval", at, s.me.key)).status).toBe(403);
+  expect((await s.post("finish", { ...at, ok: true, output: "applied" }, s.me.key)).status).toBe(403);
+  env.XENON_FEATURES = on;
+});
+/** B8: a runner process killed with SIGKILL in the middle of a pull request. */
+it("opens one pull request when the runner is killed while GitHub is creating it", async () => {
+  const { createServer } = await import("node:http");
+  const { spawn } = await import("node:child_process");
+  const { getRequestListener } = await import("@hono/node-server");
+  const { s, states } = await withFix();
+  const r = supervisor({ me: s.me, call: s.call, home: s.home, projects: s.projects, hub: hub(s).api, log: () => {} });
+  const { job } = await r.propose("shop", "xenon/f", "open-pr");
+  await s.approve(job!);
+  // The workspace's server, reachable by another process.
+  const xenon = createServer(getRequestListener((req) => {
+    const url = new URL(req.url);
+    return s.h.app.fetch(new Request("http://localhost" + url.pathname + url.search, { method: req.method, headers: req.headers, body: req.body, duplex: "half" } as RequestInit), s.h.env);
+  }));
+  // GitHub: makes the pull request, then never answers.
+  let pull: object | undefined, opened = 0, made = () => {};
+  const created = new Promise<void>((done) => (made = done));
+  const gh = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d)).on("end", async () => {
+      if (req.method === "GET") return res.end(JSON.stringify(pull ?? null));
+      opened++;
+      pull = { number: 1, url: "https://github.com/o/r/pull/1", state: "open", head: await s.live() };
+      made();
+    });
+  });
+  await Promise.all([xenon, gh].map((sv) => new Promise<void>((done) => sv.listen(0, "127.0.0.1", done))));
+  const port = (sv: typeof gh) => (sv.address() as { port: number }).port;
+  const config = join(s.top, "kill.json");
+  const run = (mode: string) => {
+    writeFileSync(config, JSON.stringify({ server: "http://127.0.0.1:" + port(xenon), github: "http://127.0.0.1:" + port(gh), me: s.me, home: s.home, projects: s.projects, mode }));
+    const child = spawn(process.execPath, ["tests/kill-child.ts", config], { stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (out += d));
+    return { child, done: new Promise<string>((ok) => child.on("exit", () => ok(out))) };
+  };
+  try {
+    const first = run("once");
+    await created;
+    first.child.kill("SIGKILL");
+    expect(await first.done).not.toContain("DONE");
+    expect(opened).toBe(1);
+    const step = () => s.h.db.prepare("SELECT status FROM steps WHERE job=?").get(job!)!.status;
+    expect(step()).toBe("running");
+    // Its lease runs out. The approval was used, so nobody may simply try again.
+    await sweep(s.h.env.DB, s.me.space, Date.now() + 11 * 60000);
+    expect(step()).toBe("unknown");
+    // A new runner reads what is there instead.
+    const second = run("recover");
+    expect(await second.done).toContain("DONE");
+    expect(step()).toBe("done");
+    expect(await states()).toEqual(["patched", "test-verified", "proposed"]);
+    expect(await run("once").done).toContain("DONE");
+    expect(opened).toBe(1);
+  } finally {
+    xenon.close();
+    gh.closeAllConnections();
+    gh.close();
+  }
+}, 60000);
+/** A7: the same as for GitHub, through the GitLab client and a stand-in for its REST API. */
+it("never opens a second merge request on GitLab, whatever breaks off", async () => {
+  const { gitlab } = await import("../packages/runner/gitlab.ts");
+  const at = "https://gitlab.example.com/group/sub/shop";
+  for (const [fail, status, opened] of [["after", "done", 1], ["before", "failed", 0]] as const) {
+    const w = await withFix();
+    const { s } = w;
+    let mr: object | undefined, count = 0, mode: string = fail;
+    const api = service((req) => {
+      if (req.headers["private-token"] !== "gl-tok") return { status: 401 };
+      if (req.url.pathname !== "/api/v4/projects/group%2Fsub%2Fshop/merge_requests") return { status: 404 };
+      if (req.method === "GET") return { json: mr ? [mr] : [] };
+      if (mode === "before") return { status: 502 };
+      count++;
+      const b = JSON.parse(req.body);
+      mr = { iid: 7, web_url: at + "/-/merge_requests/7", state: "opened", sha: "", merge_commit_sha: null, squash_commit_sha: null, ...b };
+      return mode === "after" ? { drop: true } : { status: 201, json: mr };
+    });
+    const real = gitlab({ host: "gitlab.example.com", value: "gl-tok" }, api.send);
+    // The pushes go to a local remote; its merge requests live at `at`.
+    const hub = { parts: () => real.parts(at), find: (_: string, b: string, i: string) => real.find(at, b, i), open: (_: string, p: Parameters<typeof real.open>[1]) => real.open(at, p) };
+    const r = supervisor({ me: s.me, call: s.call, home: s.home, projects: s.projects, hub: hub as never, log: () => {} });
+    const { job } = await r.propose("shop", "xenon/f", "open-pr");
+    await s.approve(job!);
+    // Fill in the head GitLab would report once the branch is pushed.
+    mr = undefined;
+    await r.once();
+    if (mr) (mr as unknown as { sha: string }).sha = (await s.live())!;
+    expect((await s.jobs())[0].status, fail).toBe("running");
+    s.h.db.exec("UPDATE steps SET lease=1");
+    mode = "";
+    await r.recover();
+    expect((await s.jobs())[0].status, fail).toBe(status);
+    expect(count, fail).toBe(opened);
+    if (!opened) {
+      const again = await r.propose("shop", "xenon/f", "open-pr");
+      await s.approve(again.job!);
+      await r.once();
+      expect(count).toBe(1);
+      (mr as unknown as { sha: string }).sha = (await s.live())!;
+    }
+    // GitLab's own words map to Xenon's: opened is open, merged carries its commit.
+    Object.assign(mr!, { state: "merged", merge_commit_sha: "d".repeat(40) });
+    expect(await real.find(at, "xenon/f", "main")).toMatchObject({ state: "closed", merged: "d".repeat(40), url: at + "/-/merge_requests/7" });
+  }
+});
+it("pulls findings from a GitLab job artifact, SARIF or GitLab's own format, without the secret", async () => {
+  const { gitlab: findings } = await import("../packages/connectors/gitlab.ts");
+  const secret = "glpat-SYNTHETICsecret0123456789";
+  const report = {
+    version: "15.0.0",
+    scan: { scanner: { name: "Gitleaks" } },
+    vulnerabilities: [
+      { id: "1", name: "GitLab personal access token", severity: "Critical", identifiers: [{ type: "gitleaks_rule_id", value: "gitlab_personal_access_token" }], location: { file: "config/dev.env", start_line: 3 }, raw_source_code_extract: secret },
+      { id: "2", message: "lodash prototype pollution", severity: "High", identifiers: [{ value: "CVE-2020-8203" }], location: { dependency: { package: { name: "lodash" } } } },
+    ],
+  };
+  const api = service((req) =>
+    req.url.pathname === "/api/v4/projects/group%2Fshop/jobs/artifacts/main/raw/gl-secret-detection-report.json" && req.url.searchParams.get("job") === "secret_detection"
+      ? { json: report }
+      : { status: 404 },
+  );
+  const c = findings({ config: { job: "secret_detection", artifact: "gl-secret-detection-report.json" }, send: api.send });
+  const { report: sarif } = await c.pull!({ repository: "https://gitlab.example.com/group/shop", token: "t" });
+  expect(JSON.stringify(sarif)).not.toContain(secret);
+  const found = await parse(normalize(sarif).report);
+  expect(found.map((f) => [f.tool, f.rule, f.path, f.level])).toEqual([
+    ["Gitleaks", "gitlab personal access token", "config/dev.env", "error"],
+    ["Gitleaks", "CVE-2020-8203", "lodash", "error"],
+  ]);
+  const missing = await c.pull!({ repository: "https://gitlab.example.com/group/shop", ref: "dev", token: "t" }).catch((e: Error) => e);
+  expect(String(missing)).toContain("has no such artifact");
+});
+/** A8: sites for client keys and MCP, triage context, and probes the fix agent suggests. */
+it("lets a client key read sites and start a check, slowly, but never change a site", async () => {
+  const t = await probing();
+  try {
+    await t.s.call("site", { host: "shop.example.com" });
+    const { key } = await read(await t.s.web.go("key", { version: (await read(await t.s.web.go("state"))).version }));
+    const as = (path: string, body?: object) =>
+      t.s.h.app.request("http://localhost/api/" + path, {
+        method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+        headers: { "content-type": "application/json", authorization: "Bearer " + key },
+      }, t.s.h.env);
+    const listed = await read(await as("sites"));
+    expect(listed.sites.map((x: any) => x.host)).toEqual(["shop.example.com"]);
+    const first = await read(await as("check-site", { host: "shop.example.com" }));
+    expect(first).toMatchObject({ status: "queued", again: false });
+    await t.r.once();
+    // Just checked: a client key waits ten minutes before the next.
+    const soon = await as("check-site", { host: "shop.example.com" });
+    expect(soon.status).toBe(409);
+    expect((await read(soon)).error).toContain("minutes ago");
+    expect((await as("check-site", { host: "other.example.com" })).status).toBe(400);
+    // Adding, removing or switching a site stays with a passkey.
+    for (const step of ["add-site", "drop-site", "switch-site", "check-now"]) expect((await as("jobs/" + step, { host: "shop.example.com", on: true })).status, step).toBe(401);
+  } finally {
+    t.site.close();
+  }
+});
+it("gives triage site results as context, with hosts as aliases, and keeps a fix agent's probe as a draft", async () => {
+  const { session } = await import("../packages/agent/tools.ts");
+  const s = session({ findings: [], demo: false, sites: [{ host: "shop.example.com", results: [{ check: "Cookies", ok: false }] }] });
+  expect(s.tools.map((x) => x.name)).toContain("site_results");
+  const out = JSON.stringify(await s.call("site_results", {}));
+  expect(out).toContain("site-1");
+  expect(out).not.toContain("shop.example.com");
+  expect(session({ findings: [], demo: false }).tools.map((x) => x.name)).not.toContain("site_results");
+  expect(allowed("agent:triage", "site_results")).toBe(true);
+  for (const actor of ["agent:fix", "agent:ask", "client"] as const) expect(allowed(actor, "site_results"), actor).toBe(false);
+  // The fix agent's probe travels with its result and waits as a draft.
+  const { s: w } = await withFix({}, { probe: { path: "/total?x=1", absent: "leak" } });
+  const [fixRow] = (await read(await w.web.go("jobs"))).fixes;
+  expect(JSON.parse(fixRow.probe)).toEqual({ path: "/total?x=1", absent: "leak" });
+  expect((await read(await w.web.go("jobs"))).jobs.some((j: any) => j.kind === "set-probe")).toBe(false);
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { startAuthentication } from "@simplewebauthn/browser";
 import type { View } from "../../../packages/shared/state.ts";
 import { plural, request, type Sync } from "./lib.ts";
@@ -9,12 +9,18 @@ type Fix = {
   id: string; finding: string; branch: string | null; target: string | null; model: string;
   cause: string | null; summary: string | null; risk: string | null; reasons: string | null;
   stopped: string | null; verdict: string | null;
+  /** A probe the agent suggested, as JSON. A draft until signed. */
+  probe: string | null;
   states: { state: string; target: string; evidence: string }[];
 };
 type Site = {
   host: string; token: string; enabled: number; verified: number | null; how: string | null;
   checked: number | null; live: string | null; results: { check: string; ok: boolean | null; detail: string }[];
+  /** The runner that knows this site from its projects.json. */
+  runner: string | null;
 };
+type Result = { check: string; ok: boolean | null; detail: string };
+type Progress = { at: number; results: Result[] };
 type Info = {
   infra?: boolean;
   sites?: Site[];
@@ -32,8 +38,11 @@ const reached: Record<string, string> = {
   patched: "Patched", "test-verified": "Test-verified", proposed: "Pull request open", merged: "Merged",
   deployed: "Deployed", "production-verified": "Production-verified",
 };
-/** GitHub addresses come from the runner. Anything else stays text. */
-const link = (s: string) => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?=$| )/.exec(s)?.[0];
+/** Pull and merge request addresses come from the runner. Anything else stays text. */
+const link = (s: string) =>
+  /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+(?=$| )/.exec(s)?.[0] ??
+  // A GitLab merge request, on the host the runner's owner wrote down.
+  /^https:\/\/[a-z0-9.-]+\.[a-z]{2,}\/[\w.-]+(?:\/[\w.-]+)+\/-\/merge_requests\/\d+(?=$| )/.exec(s)?.[0];
 const checks = (evidence: string) => {
   try {
     return (JSON.parse(evidence) as { check: string; ok: boolean }[]).map((p) => p.check + (p.ok ? " ✓" : "")).join(", ");
@@ -41,6 +50,8 @@ const checks = (evidence: string) => {
     return undefined;
   }
 };
+/** Same as the server: a runner asks for work every few seconds while it runs. */
+const quiet = 2 * 60000;
 const ago = (time: number | null) =>
   !time ? "never seen" : Date.now() - time < 60000 ? "online" : "last seen " + new Date(time).toLocaleString("en-GB");
 
@@ -60,6 +71,25 @@ export function Runners({ state, busy: working, sync }: { state: View; busy: boo
     const timer = setInterval(load, 10000);
     return () => clearInterval(timer);
   }, [load, state]);
+  // While a check started here is open, results so far come from a lighter request.
+  const checking = !!info?.jobs.some((j) => j.kind === "check-site" && open.includes(j.status));
+  const [progress, setProgress] = useState<Record<string, Progress>>({});
+  const shown = useRef(info?.sites);
+  shown.current = info?.sites;
+  useEffect(() => {
+    if (!checking) return setProgress({});
+    const look = () =>
+      request("jobs/site-progress").then((v) => {
+        const sites = (v as unknown as { sites: { host: string; checked: number | null; progress: Progress | null }[] }).sites;
+        setProgress(Object.fromEntries(sites.flatMap((s) => (s.progress ? [[s.host, s.progress]] : []))));
+        // A new report is in, so the full page is out of date.
+        const before = (host: string) => shown.current?.find((x) => x.host === host)?.checked ?? null;
+        if (sites.some((s) => s.checked !== before(s.host))) void load();
+      }, () => {});
+    void look();
+    const timer = setInterval(look, 2000);
+    return () => clearInterval(timer);
+  }, [checking, load]);
   // Pairing, approvals and the runner itself write to the log, which makes this page out of date.
   const behind = !!info && info.version > state.version;
   useEffect(() => {
@@ -180,6 +210,11 @@ export function Runners({ state, busy: working, sync }: { state: View; busy: boo
           </p>
           {info.sites.map((s) => {
             const wrong = s.results.filter((r) => r.ok === false).length;
+            // Jobs come newest first: the latest check started here, open or not.
+            const probe = info.jobs.find((j) => j.kind === "check-site" && j.steps[0]?.plan === s.host);
+            const waiting = !!probe && open.includes(probe.status);
+            const runner = info.runners.find((r) => r.id === s.runner);
+            const away = !runner || Date.now() - (runner.seen ?? 0) > quiet;
             return (
               <details key={s.host} open={!s.verified}>
                 <summary>
@@ -213,7 +248,37 @@ export function Runners({ state, busy: working, sync }: { state: View; busy: boo
                     ))}
                   </ul>
                 )}
+                {s.enabled && (
+                  <p className="hint" role="status">
+                    {!runner
+                      ? "No runner knows this site yet. List it under a project's site in projects.json and run xenon runner start."
+                      : waiting
+                        ? (probe.status === "running" ? "Checking now on " : "Waiting for ") +
+                          runner.name +
+                          (away && probe.status !== "running" ? ". It looks offline: start xenon runner start on that machine." : ".")
+                        : probe
+                          ? words[probe.status] + (probe.steps[0]?.output ? ": " + probe.steps[0].output : ".")
+                          : "Checked by " + runner.name + (away ? ", which looks offline." : ".")}
+                  </p>
+                )}
+                {waiting && progress[s.host] && (
+                  <>
+                    <p className="hint">So far, {plural(progress[s.host].results.length, "result")}:</p>
+                    <ul aria-live="polite">
+                      {progress[s.host].results.map((r, i) => (
+                        <li key={i}>
+                          {r.ok ? "OK" : r.ok === null ? "Unknown" : "Problem"} · {r.check}: {r.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
                 <div className="actions">
+                  {s.enabled && (
+                    <button type="button" className="button" disabled={busy || waiting || !runner} onClick={() => act(() => post("jobs/check-now", { host: s.host }))}>
+                      {waiting ? "Checking…" : "Probe now"}
+                    </button>
+                  )}
                   <button type="button" className={s.enabled ? "button primary" : "button"} disabled={busy} onClick={() => act(() => post("jobs/switch-site", { host: s.host, on: !s.enabled }))}>
                     {s.enabled ? "Stop checks" : "Turn checks on"}
                   </button>
@@ -259,6 +324,26 @@ export function Runners({ state, busy: working, sync }: { state: View; busy: boo
               {f.reasons && <p>{f.reasons}</p>}
               {f.cause && <p>Cause: {f.cause}</p>}
               {f.summary && <p>Change: {f.summary}</p>}
+              {f.probe && (() => {
+                const suggested = JSON.parse(f.probe) as { path: string; status?: number; present?: string; absent?: string };
+                const where = info.sites?.find((x) => x.enabled && x.runner);
+                return (
+                  <div className="hint">
+                    <p>
+                      The agent suggests a probe, not yet kept: GET <code>{suggested.path}</code>
+                      {suggested.status ? ", status " + suggested.status : ""}
+                      {suggested.present ? ", shows " + JSON.stringify(suggested.present) : ""}
+                      {suggested.absent ? ", no longer shows " + JSON.stringify(suggested.absent) : ""}. Read it:
+                      a path that changes data does harm even with GET.
+                    </p>
+                    {where && (
+                      <button type="button" className="button quiet" disabled={busy} onClick={() => act(() => post("jobs/set-probe", { host: where.host, finding: f.finding, probe: suggested }))}>
+                        Ask to keep it for {where.host}
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
               {f.risk && <p>Remaining risk: {f.risk}</p>}
               {f.stopped && <p>{f.stopped}</p>}
               {f.states.length > 0 && (

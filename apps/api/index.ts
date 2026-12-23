@@ -7,7 +7,9 @@ import before from "../../fixtures/before.json" with { type: "json" };
 import after from "../../fixtures/after.json" with { type: "json" };
 import { align, parse, compare, redact } from "../../packages/reports/index.ts";
 import { coverage } from "../../packages/reports/coverage.ts";
+import { describe, dropped as droppedList, merge, normalize } from "../../packages/reports/normalize.ts";
 import { missing, probe, ProviderError } from "../../packages/providers/index.ts";
+import { isHost } from "../../packages/providers/address.ts";
 import { analyze } from "../../packages/agent/index.ts";
 import { verifyFixes } from "../../packages/agent/verify.ts";
 import { ask } from "../../packages/agent/ask.ts";
@@ -16,13 +18,19 @@ import type { State, Decision } from "../../packages/shared/state.ts";
 import { allowed } from "../../packages/policy/index.ts";
 import { sha256 as digest } from "../../packages/shared/seal.ts";
 import { account, actor, guestCookie, locate, site, type Space } from "./account.ts";
-import { jobs } from "./jobs.ts";
+import { jobs, sitesOn, startCheck } from "./jobs.ts";
 import { runner } from "./runner.ts";
+import { hooks } from "./hooks.ts";
+import { deliver, raise, soon, type Raised } from "./events.ts";
 import { change, createSpace, erase, leased, sample } from "./space.ts";
 import { checkpoint, latest, publishes, type Publishing } from "./checkpoint.ts";
 import { choose, connect, disconnect, forget, type Settings } from "./engine.ts";
 export type Env = Settings & Publishing & {
   LIMIT: RateLimit;
+  /** Budget of its own for paired runners, which poll; without it they share LIMIT. */
+  RUNNER_LIMIT?: RateLimit;
+  /** TXT lookups for proofs of ownership; replaced in tests. */
+  TXT?: (name: string) => Promise<string[][]>;
   DB: D1Database;
   REPORTS: R2Bucket;
 };
@@ -100,7 +108,11 @@ app.use("/api/*", async (c, next) => {
   )
     throw bad();
   if (c.req.method === "POST") {
-    const budget = await c.env.LIMIT.limit({
+    // A runner polls every few seconds, usually from the same address as its
+    // owner's browser. Separate budgets keep one from starving the other.
+    const limiter =
+      (c.req.path.startsWith("/api/runner/") && c.env.RUNNER_LIMIT) || c.env.LIMIT;
+    const budget = await limiter.limit({
       key: c.req.header("cf-connecting-ip") ?? "local",
     });
     if (!budget.success)
@@ -130,6 +142,7 @@ app.post("/api/session", async (c) => {
 app.route("/api/account", account);
 app.route("/api/jobs", jobs);
 app.route("/api/runner", runner);
+app.route("/api/hooks", hooks);
 app.all("/api/:action", async (c) => {
   const action = c.req.param("action"),
     auth = c.req.header("authorization");
@@ -183,11 +196,26 @@ app.all("/api/:action", async (c) => {
       publishes: publishes(c.env).on,
     });
   }
+  if (action === "sites" && c.req.method === "GET") {
+    if (!sitesOn(c.env)) throw bad("This server checks no sites.");
+    const { results } = await db
+      .prepare("SELECT host,enabled,verified,checked,live,results FROM sites WHERE space=? ORDER BY created")
+      .bind(id)
+      .all<{ results: string | null }>();
+    return c.json({ sites: results.map((r) => ({ ...r, results: r.results ? JSON.parse(r.results) : [] })) });
+  }
   if (c.req.method !== "POST") throw bad();
   const body = await c.req.json().catch(() => {
     throw bad();
   });
   if (!body || typeof body !== "object") throw bad();
+  // Starting a check changes no workspace data, so it needs no version.
+  if (action === "check-site") {
+    if (!sitesOn(c.env)) throw bad("This server checks no sites.");
+    const host = z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name.").parse(body.host);
+    // A client key or an agent may not start checks back to back.
+    return c.json(await startCheck(db, id, host, Date.now(), auth ? 10 * 60000 : 0));
+  }
   const work = <T>(run: () => Promise<T>) => (engine ? leased(db, id, run) : run());
   const stale = () =>
     new HTTPException(409, {
@@ -198,6 +226,8 @@ app.all("/api/:action", async (c) => {
     key: string | undefined,
     evidence: string | undefined,
     commit: (() => void | Promise<void>) | undefined;
+  /** Events this change causes, queued only if it goes through. */
+  const raised: Raised[] = [];
   if (view.blocked && ["analyze", "verify", "ask", "probe"].includes(action))
     throw bad(view.blocked);
   if (action === "key") {
@@ -224,11 +254,19 @@ app.all("/api/:action", async (c) => {
   } else if (action === "import" || action === "compare") {
     const demo = body.demo === true;
     const raw = demo ? (action === "import" ? before : after) : body.report;
-    const findings = await parse(raw).catch(() => {
-      throw bad(
-        "Use a SARIF 2.1.0 report with at most 8 runs and 200 results.",
-      );
+    // Clients normalize big files before sending; what they left out is only shown, never trusted further.
+    const told = droppedList.catch([]).parse(body.dropped ?? []);
+    let normal: ReturnType<typeof normalize>;
+    try {
+      normal = normalize(raw);
+    } catch (e) {
+      throw bad(e instanceof z.ZodError ? e.issues[0].message : (e as Error).message);
+    }
+    const findings = await parse(normal.report).catch(() => {
+      throw bad("This report could not be read after normalizing it. Use a SARIF 2.1.0 report.");
     });
+    const left = merge(told, normal.dropped),
+      lost = left.reduce((n, d) => n + d.count, 0);
     const report = crypto.randomUUID();
     const copy = JSON.stringify(findings);
     evidence = await digest(copy);
@@ -243,15 +281,25 @@ app.all("/api/:action", async (c) => {
       delete data.verification;
       data.decisions = [];
       data.chat = [];
-      event = "Report imported · " + findings.length + " findings · " + report;
+      if (left.length) data.dropped = left;
+      else delete data.dropped;
+      delete data.afterDropped;
+      const levels: Record<string, number> = {};
+      for (const f of findings) levels[f.level] = (levels[f.level] ?? 0) + 1;
+      raised.push({ type: "report.imported", levels });
+      event = "Report imported · " + findings.length + " findings · " + (lost ? lost + " left out · " : "") + report;
     } else {
       data.after = align(data.findings, findings);
-      data.coverage = coverage(raw, compare(data.findings, findings).missing);
+      // The normalized report: a run that lost results there proves no coverage.
+      data.coverage = coverage(normal.report, compare(data.findings, findings).missing);
       delete data.verification;
+      if (left.length) data.afterDropped = left;
+      else delete data.afterDropped;
       event =
         "Follow-up loaded · " +
         compare(data.findings, findings).missing.length +
         " not seen · " +
+        (lost ? lost + " left out · " : "") +
         report;
     }
   } else if (action === "analyze") {
@@ -270,8 +318,14 @@ app.all("/api/:action", async (c) => {
             (a, b) => Number(b.conflict) - Number(a.conflict),
           )
         : data.findings;
+    // Only check names and outcomes: never the host itself or the details.
+    const sites = sitesOn(c.env)
+      ? (await db.prepare("SELECT host,results FROM sites WHERE space=? AND results IS NOT NULL").bind(id).all<{ host: string; results: string }>()).results
+          .map((r) => ({ host: r.host, results: (JSON.parse(r.results) as { check: string; ok: boolean | null }[]).map(({ check, ok }) => ({ check, ok })) }))
+      : undefined;
     data.run = await work(() => analyze(list, goal, engine, {
       demo: data.demo,
+      sites,
       prior: prior(data),
       maxProposals: input.maxProposals ?? 3,
     })).catch(failed("The analysis failed. Earlier decisions are still saved."));
@@ -317,6 +371,7 @@ app.all("/api/:action", async (c) => {
     if (input.status === "approved") {
       decision.ticket = "TK-" + (data.tickets.length + 1);
       data.tickets.push({ ...decision, report: data.report, finding: f, done: false });
+      raised.push({ type: "ticket.approved", ticket: decision.ticket, level: f.level });
     } else {
       (data.rejections ??= []).push({
         ...decision,
@@ -348,17 +403,20 @@ app.all("/api/:action", async (c) => {
   const json = JSON.stringify(data);
   if (new TextEncoder().encode(json).length > 1500000)
     throw bad("This workspace is full.");
-  const update = await (
-    await change(db, row, {
-      json,
-      event,
-      evidence,
-      actor: auth ? "client" : found.session ? "account" : "guest",
-      client: key && (await digest(key)),
-    })
-  ).run();
+  const changed = await change(db, row, {
+    json,
+    event,
+    evidence,
+    actor: auth ? "client" : found.session ? "account" : "guest",
+    client: key && (await digest(key)),
+  });
+  const [update] = await db.batch([
+    changed,
+    ...raise(c.env, db, id, raised, { sql: "EXISTS(SELECT 1 FROM spaces WHERE id=? AND head=?)", binds: [id, changed.head] }),
+  ]);
   if (!update.meta.changes) throw stale();
   await commit?.();
+  if (raised.length) soon(c, deliver(c.env, { space: id }));
   return c.json({ ok: true, key });
 });
 app.onError((e, c) => {
@@ -385,9 +443,14 @@ export async function purge(
   await env.DB.prepare("DELETE FROM challenges WHERE expires<=?").bind(now).run();
   return results.length;
 }
+/** The Cron Trigger that only retries deliveries. Must match wrangler.jsonc. */
+export const retries = "*/5 * * * *";
 export default {
   fetch: app.fetch,
-  async scheduled(_event, env, ctx) {
+  async scheduled(event, env, ctx) {
+    // Every few minutes only for deliveries; cleaning and checkpoints stay daily.
+    ctx.waitUntil(deliver(env, { limit: 100 }).then((n) => n && console.log("delivered", n)));
+    if (event.cron === retries) return;
     ctx.waitUntil(purge(env).then((n) => console.log("purge", n)));
     ctx.waitUntil(checkpoint(env).then((n) => console.log("checkpoints", n)));
   },

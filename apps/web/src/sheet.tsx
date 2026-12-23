@@ -3,7 +3,10 @@ import { X } from "@phosphor-icons/react";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
 import { place, plural, type Sync } from "./lib.ts";
+import { ZodError } from "zod";
+import { normalize } from "../../../packages/reports/normalize.ts";
 import { Code, Level } from "./parts.tsx";
+import { ProbeForm } from "./probe.tsx";
 
 export type Open = { finding: Finding } | { upload: "import" | "compare" };
 
@@ -40,15 +43,25 @@ export function Sheet({
   };
   const read = async (file?: File) => {
     if (!file || busy) return;
-    if (file.size > 1000000)
-      return onError("This file is larger than 1 MB. Split the report first.");
-    let report: unknown;
+    if (file.size > 100_000_000)
+      return onError("This file is larger than 100 MB. Split the report first.");
+    let raw: unknown;
     try {
-      report = JSON.parse(await file.text());
+      raw = JSON.parse(await file.text());
     } catch {
       return onError("This file is not valid JSON. Choose a SARIF 2.1.0 file.");
     }
-    await send({ report });
+    // Here, not on the server: a real report is often larger than the 1 MB it accepts.
+    let normal: ReturnType<typeof normalize>;
+    try {
+      normal = normalize(raw);
+    } catch (e) {
+      return onError(e instanceof ZodError ? e.issues[0].message : (e as Error).message);
+    }
+    const body = { report: normal.report, dropped: normal.dropped };
+    if (new Blob([JSON.stringify(body)]).size > 1000000)
+      return onError("Even with at most 200 results this report is larger than 1 MB. Split it by tool first.");
+    await send(body);
   };
   return (
     <dialog
@@ -107,6 +120,7 @@ export function Sheet({
             >
               {f.refs.join("\n")}
             </Code>
+            {state.accounts && <ProbeForm finding={f.id} />}
           </>
         )}
         {upload && (
@@ -133,7 +147,7 @@ export function Sheet({
               }}
             >
               <strong>{busy ? "Importing" : "Choose or drop a SARIF file"}</strong>
-              <span>SARIF 2.1.0, up to 1 MB, 8 runs and 200 results</span>
+              <span>SARIF 2.1.0. Past 8 runs or 200 results, the most severe are kept and the rest listed</span>
               <input
                 type="file"
                 accept=".json,.sarif"

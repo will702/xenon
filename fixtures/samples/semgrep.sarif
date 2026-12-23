@@ -1,0 +1,153 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "invocations": [
+        {
+          "executionSuccessful": true,
+          "toolExecutionNotifications": []
+        }
+      ],
+      "results": [
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app.js",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 21,
+                  "endLine": 2,
+                  "snippet": {
+                    "text": "  return eval(input);"
+                  },
+                  "startColumn": 10,
+                  "startLine": 2
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Avoid eval with data that callers control."
+          },
+          "properties": {},
+          "ruleId": "eval-use"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app.js",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 41,
+                  "endLine": 4,
+                  "snippet": {
+                    "text": "export const token = () => Math.random().toString(36);"
+                  },
+                  "startColumn": 28,
+                  "startLine": 4
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Math.random is not suitable for tokens."
+          },
+          "properties": {},
+          "ruleId": "insecure-random"
+        },
+        {
+          "fingerprints": {
+            "matchBasedId/v1": "requires login"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app.js",
+                  "uriBaseId": "%SRCROOT%"
+                },
+                "region": {
+                  "endColumn": 41,
+                  "endLine": 5,
+                  "snippet": {
+                    "text": "export const other = () => Math.random();"
+                  },
+                  "startColumn": 28,
+                  "startLine": 5
+                }
+              }
+            }
+          ],
+          "message": {
+            "text": "Math.random is not suitable for tokens."
+          },
+          "properties": {},
+          "ruleId": "insecure-random"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "Semgrep OSS",
+          "rules": [
+            {
+              "defaultConfiguration": {
+                "level": "error"
+              },
+              "fullDescription": {
+                "text": "Avoid eval with data that callers control."
+              },
+              "help": {
+                "markdown": "Avoid eval with data that callers control.",
+                "text": "Avoid eval with data that callers control."
+              },
+              "id": "eval-use",
+              "name": "eval-use",
+              "properties": {
+                "precision": "very-high",
+                "tags": []
+              },
+              "shortDescription": {
+                "text": "Semgrep Finding: eval-use"
+              }
+            },
+            {
+              "defaultConfiguration": {
+                "level": "warning"
+              },
+              "fullDescription": {
+                "text": "Math.random is not suitable for tokens."
+              },
+              "help": {
+                "markdown": "Math.random is not suitable for tokens.",
+                "text": "Math.random is not suitable for tokens."
+              },
+              "id": "insecure-random",
+              "name": "insecure-random",
+              "properties": {
+                "precision": "very-high",
+                "tags": []
+              },
+              "shortDescription": {
+                "text": "Semgrep Finding: insecure-random"
+              }
+            }
+          ],
+          "semanticVersion": "1.189.0"
+        }
+      }
+    }
+  ],
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
+}

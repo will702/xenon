@@ -1,3 +1,4 @@
+import { describe } from "../../../packages/reports/normalize.ts";
 import { useState } from "react";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
@@ -54,6 +55,12 @@ export function Review({
           {plural(findings.length, "finding")}.
           {state.demo && " This is synthetic sample data."}
         </p>
+        {state.dropped && (
+          <p className="alert">
+            Not imported: {describe(state.dropped)}. They were not looked at,
+            so they are not fixed either.
+          </p>
+        )}
       </div>
 
       <section className="agent" aria-labelledby="agent-title">

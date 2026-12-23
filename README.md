@@ -227,10 +227,11 @@ DOMAIN=xenon.contoh.id docker compose --profile https up -d --build
 | `DATA_DIR` | `/data` di image | Basis data SQLite dan salinan laporan |
 | `TRUST_PROXY` | `1` di compose | Baca `X-Forwarded-For/Proto` dari reverse proxy. Matikan bila port dibuka langsung ke internet |
 | `RATE_LIMIT`, `RATE_PERIOD` | `30`, `60` | Batas POST per IP per periode (detik) |
+| `RUNNER_RATE_LIMIT` | `300` | Batas terpisah untuk `/api/runner/*`, karena runner menghubungi server setiap beberapa detik dari IP yang biasanya sama dengan peramban pemiliknya. Di Cloudflare: binding `RUNNER_LIMIT` |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | kosong | Satu kunci Gemini untuk seluruh server |
-| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`) |
+| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`), `tickets` mengirim tiket yang disetujui ke pelacak lewat runner (perlu `jobs`) |
 | `XENON_SECRET` | kosong | Mengenkripsi kunci pengguna di kuki, minimal 32 karakter. Tanpa ini `providers` tetap mati. Menggantinya membuat kunci tersimpan tidak bisa dibuka lagi |
-| `XENON_ORIGIN` | kosong | Alamat persis situs, wajib untuk `accounts`. Di komputer sendiri pakai `http://localhost:8787`, bukan `127.0.0.1` |
+| `XENON_ORIGIN` | kosong, atau `https://DOMAIN` | Alamat persis situs, wajib untuk `accounts` dan semua fitur di atasnya. Bila kosong dan `DOMAIN` diisi, server memakai `https://DOMAIN`. Server memberi peringatan saat mulai bila `accounts` aktif tanpa alamat ini. Di komputer sendiri pakai `http://localhost:8787`, bukan `127.0.0.1` |
 
 Migrasi di `migrations/` diterapkan otomatis saat server mulai. Ruang kedaluwarsa dibersihkan setiap jam. Di Cloudflare, pembersihan berjalan lewat Cron Trigger harian. `GET /api/health` dipakai untuk healthcheck. Tanpa Docker, jalankan `npm run build` lalu `npm start` (Node.js 24). Cadangkan volume dengan `docker compose cp xenon:/data ./cadangan`. Bila Docker Hub membatasi unduhan, ganti base image lewat `--build-arg NODE_IMAGE=<mirror>/node:24-slim`.
 
@@ -262,6 +263,12 @@ Ini bukan blockchain. Tanpa checkpoint, pengelola server dapat menulis ulang sel
 
 Dengan `accounts` dan `XENON_ORIGIN`, tamu dapat menyimpan ruangnya beserta seluruh catatan memakai passkey di **Connect**, lalu membukanya di perangkat lain. Satu akun memuat hingga 20 ruang. Sesi berlaku 7 hari dan langsung berakhir di server saat keluar. Menambah passkey, menyimpan kunci model dan menghapus ruang memerlukan passkey yang dipakai dalam 10 menit terakhir. Xenon tidak menyimpan nama atau email, jadi akun tidak bisa dipulihkan bila semua passkey hilang.
 
+### Webhook
+
+Dengan `XENON_FEATURES=accounts,webhooks` dan `XENON_SECRET`, akun passkey dapat menambah tujuan di **Connect**: Slack (incoming webhook), Discord (webhook kanal) atau alamat HTTPS sendiri. Pilih kejadian yang dikirim: laporan diimpor, langkah menunggu passkey, masalah baru di situs, perbaikan mencapai keadaan baru, tiket disetujui. Pesan hanya berisi jumlah, ID, keadaan, nama host dan nama cek, serta tautan ke Xenon; judul temuan, path, kode dan keluaran tidak pernah ikut. Pesan hanya mengajak membuka Xenon, karena keputusan tetap perlu passkey.
+
+Alamat disegel dan tidak ditampilkan lagi. Event dicatat bersama perubahannya dan dikirim setelah jawaban, jadi tujuan yang mati tidak menggagalkan impor atau persetujuan. Yang gagal dicoba lagi dengan jeda yang makin panjang (Cron Trigger setiap 5 menit di Cloudflare, setiap menit di Docker), menghormati `Retry-After`, lalu berhenti setelah 8 kali dan tampil di **Connect**. Alamat sendiri menerima isi event apa adanya dengan header `X-Xenon-Event-Id` dan `X-Xenon-Signature: t=<detik>,v1=<HMAC-SHA-256 dari "t.isi">`; rahasia penandatanganannya ditampilkan sekali saat dibuat. Satu event bisa terkirim dua kali dengan ID yang sama, jadi abaikan ID yang sudah pernah diterima.
+
 ### Checkpoint publik
 
 Dengan `checkpoints`, server menandatangani daftar hash terakhir dari catatan milik akun, lalu menerbitkannya ke repositori GitHub, log transparansi Sigstore, atau keduanya. Berkas hanya berisi hash dan nomor entri. Jadwalnya setiap jam di Docker dan mengikuti Cron Trigger harian di Cloudflare. Entri setelah checkpoint terakhir masih bisa ditulis ulang. **Entri di log Sigstore bersifat permanen dan tidak bisa dihapus.**
@@ -284,7 +291,7 @@ Kode keluar 3 berarti tidak ada checkpoint yang mencakup catatan itu: masih baru
 
 ## Format dan batas data
 
-Gunakan data sintetis yang telah disamarkan. Lihat [contoh awal](fixtures/before.json) dan [lanjutan](fixtures/after.json). Dukungan SARIF 2.1.0 dibatasi hingga 8 runs, 200 hasil dan 1 MiB per permintaan JSON termasuk pembungkus. Setiap hasil memerlukan ruleId, message.text, satu locations[].physicalLocation.artifactLocation.uri dan nama alat pada run. Kunci kelompok memadukan alat, aturan, lokasi dan primaryLocationLineHash bila tersedia. Alternatifnya memakai nomor baris dan pesan. Bandingkan laporan dengan cakupan yang sama. Perubahan jalur atau format dapat menghasilkan perbedaan semu.
+Gunakan data sintetis yang telah disamarkan. Lihat [contoh awal](fixtures/before.json) dan [lanjutan](fixtures/after.json). Dukungan SARIF 2.1.0 dibatasi hingga 8 runs, 200 hasil dan 1 MiB per permintaan JSON termasuk pembungkus. Laporan dari alat sungguhan (CodeQL, Semgrep, Trivy, ZAP, Nuclei; lihat [contoh](fixtures/samples/README.md)) dinormalkan dulu di web, CLI dan MCP, sehingga berkas yang lebih besar tetap bisa masuk: dipakai lokasi pertama (juga lewat `artifactLocation.index`), aturan dan pesan diambil dari definisi aturan bila hasilnya tidak menyebutnya, hasil tanpa lokasi masuk dengan tempat `(no location)`, dan bila lebih dari 200 hasil atau 8 runs, yang paling parah disimpan. Jumlah dan alasan yang dibuang tampil di web, CLI dan MCP. Run yang kehilangan hasil tidak dihitung sebagai bukti cakupan, jadi temuan yang terpotong tidak pernah tampak sudah diperbaiki. Laporan yang sudah sesuai menghasilkan temuan dan kunci yang sama seperti sebelumnya. Setiap hasil memerlukan aturan, pesan dan nama alat pada run. Kunci kelompok memadukan alat, aturan, lokasi dan primaryLocationLineHash bila tersedia. Alternatifnya memakai nomor baris dan pesan. Bandingkan laporan dengan cakupan yang sama. Perubahan jalur atau format dapat menghasilkan perbedaan semu.
 
 Satu ruang demo menyimpan satu laporan aktif dan satu pembanding. R2 menyimpan salinan terstruktur dengan penyamaran dasar. D1 menyimpan keadaan, keputusan, penolakan terakhir (maksimal 50) dan riwayat. Kuki merupakan akses pemilik ruang demo, tanpa pengelolaan identitas organisasi. Ruang milik akun tidak kedaluwarsa dan dihapus lewat **Connect**. Kedaluwarsa membatasi akses, data tersimpan hingga dibersihkan operator. Jangan gunakan data pelanggan. Batasi biaya model di akun penyedia sebelum membuka demo.
 
@@ -314,7 +321,7 @@ Tambahkan server stdio ke klien MCP dengan jalur absolut instalasi Anda.
 {"mcpServers":{"xenon":{"command":"node","args":["/absolute/path/xenon/apps/mcp/main.ts"]}}}
 ```
 
-Alat baca meliputi list_projects, list_findings, get_finding_evidence, get_proposals, get_decisions, summarize_security_status dan compare_reports. draft_remediation_plan menjalankan analisis dengan tujuan dan batas usulan opsional, verify_fixes menjalankan penilaian perbaikan, dan import_report mengunggah berkas SARIF lokal sebagai laporan aktif atau pembanding. Sumber daya `xenon://report/findings`, `proposals` dan `decisions` serta prompt `triage_release` tersedia untuk klien. Klien tidak bisa memberi persetujuan; tanya agen hanya ada di web. Perlakukan teks laporan sebagai data yang tidak dipercaya.
+Alat baca meliputi list_projects, list_findings, get_finding_evidence, get_proposals, get_decisions, summarize_security_status dan compare_reports. draft_remediation_plan menjalankan analisis dengan tujuan dan batas usulan opsional, verify_fixes menjalankan penilaian perbaikan, dan import_report mengunggah berkas SARIF lokal sebagai laporan aktif atau pembanding. Sumber daya `xenon://report/findings`, `proposals` dan `decisions` serta prompt `triage_release` tersedia untuk klien. Klien tidak bisa memberi persetujuan; tanya agen hanya ada di web. Perlakukan teks laporan sebagai data yang tidak dipercaya. Untuk situs produksi: `list_sites`, `get_site_results` (rinciannya data tidak tepercaya) dan `check_site`, yang hanya memulai pemeriksaan situs yang sudah ditambahkan di **Connect**, paling sering sekali per 10 menit per situs. Kunci klien tidak bisa menambah, menghapus atau menyalakan situs.
 
 ## Runner
 
@@ -365,6 +372,36 @@ Mengubah tes lama, membungkam aturan, atau mengubah konfigurasi pemeriksaan dan 
 
 Untuk remote `https://github.com/`, runner lalu meminta satu persetujuan untuk push dan pull request sekaligus. Tokennya perlu izin *Contents* dan *Pull requests: write*. Dengan `"automaticPr": true`, pull request dibuka tanpa bertanya, tetapi hanya untuk perbaikan *test-verified* yang cuma mengubah berkas temuan itu dan menambah tes baru. Ingat bahwa push sebuah cabang bisa menjalankan CI Anda dengan kode tersebut sebelum ada yang meninjaunya. Bila permintaan terputus, ulangi dengan `runner pr toko xenon/xe-101`. Cabang tujuan diatur lewat `"into"`, bawaannya `main`. Batas satu pekerjaan: 45 menit, 60 permintaan, 2 juta token dan 3 dolar.
 
+### Agen dan situs
+
+Agen triase mendapat alat `site_results`: nama cek situs dan hasilnya saja, dengan host diganti alias. Hasil situs hanya konteks; temuan kode tetap perlu diperiksa lewat `evidence`. Agen fix boleh mengusulkan probe saat menyerahkan perbaikan. Usulan itu tampil sebagai draf di daftar perbaikan dan baru disimpan setelah Anda memintanya dan menyetujuinya dengan passkey, lewat jalur yang sama dengan probe dari web.
+
+### GitLab
+
+Remote `https://` selain github.com dianggap GitLab, termasuk GitLab yang di-host sendiri; tulis host publiknya di `remote`, dan isi `XENON_GIT_TOKEN` dengan token untuk host itu. Perbaikan lalu membuka merge request, dengan pengamanan yang sama seperti pull request: dicari dulu sebelum dibuat, dan bila koneksi putus dicari lagi, tidak dibuat dua kali.
+
+Temuan dari GitLab diambil dari artefak job, bukan dari Vulnerability Findings API yang sedang dihentikan:
+
+```sh
+XENON_GITLAB_READ_TOKEN=… node apps/cli/main.ts pull gitlab https://gitlab.example.com/grup/proyek --job semgrep-sast --artifact gl-sast-report.json --follow-up
+```
+
+Artefak boleh berupa SARIF atau laporan keamanan GitLab (`gl-*-report.json`). Dari laporan GitLab hanya kolom yang dikenal yang dibaca; potongan kode berisi rahasia dari secret detection tidak pernah disentuh.
+
+### Mengirim tiket ke pelacak
+
+Perlu `XENON_FEATURES=accounts,jobs,tickets`. Tulis pelacak di proyek dalam `projects.json`. Tokennya tetap di komputer runner, disebut lewat nama variabel lingkungan:
+
+```json
+"trackers": {
+  "tim": { "kind": "issues", "target": "org/repo", "token": "XENON_ISSUES_TOKEN" },
+  "jira": { "kind": "jira", "target": "https://nama.atlassian.net", "project": "SEC", "issueType": "Task", "token": "XENON_JIRA_TOKEN" },
+  "linear": { "kind": "linear", "target": "<team-id>", "token": "XENON_LINEAR_KEY" }
+}
+```
+
+Token Jira ditulis sebagai `email:api-token`. Selama `runner start` berjalan, tiket yang disetujui mendapat tombol **Send to tracker**; menyetujui temuan tidak mengirim apa pun dengan sendirinya. Isi tiket: tindakan, cara memeriksa, pemilik, ID dan tingkat temuan, serta tautan ke Xenon. Judul temuan tidak ikut, dan path berkas hanya bila `"sharePath": true`. Repositori GitHub publik ditolak kecuali `"allowPublic": true`, karena siapa pun bisa membaca masalah yang belum diperbaiki. Satu tiket hanya punya satu salinan per pelacak: runner mencari penanda di pelacak dulu, dan bila koneksi putus setelah tiket dibuat, ia mencarinya lagi alih-alih membuat yang kedua. Menutup tiket di pelacak tidak menutupnya di Xenon.
+
 ### Memeriksa situs produksi
 
 Perlu `XENON_FEATURES=accounts,jobs,sites`. Tambahkan situs di **Connect**, lalu tulis host yang sama di `projects.json`:
@@ -380,6 +417,8 @@ Perlu `XENON_FEATURES=accounts,jobs,sites`. Tambahkan situs di **Connect**, lalu
 node apps/cli/main.ts runner check toko
 ```
 
+Atau tekan **Probe now** pada situs itu di **Connect**. Server membuat job `check-site` untuk runner yang terakhir menanyakan situs itu (runner menanyakannya sekitar setiap 5 menit selama `runner start` berjalan), lalu runner mengambilnya dalam beberapa detik. Runner hanya memeriksa host yang tertulis persis di `projects.json`, apa pun yang diminta server. Klik kedua mengembalikan pemeriksaan yang sama, dan **Stop checks** membatalkan yang masih menunggu. Pemeriksaan tidak dihitung dalam batas 3 job terbuka, jadi tidak menghalangi pull request. Bila runner mati di tengah jalan, pemeriksaan dicoba lagi dan dinyatakan gagal setelah 3 kali. Selama berjalan, hasil yang sudah ada muncul di web satu per satu: runner menitipkannya pada panggilan rutin ke server setiap 5 detik, dan web memintanya setiap 2 detik hanya selama pemeriksaan berjalan. Hasil sementara tidak masuk catatan dan tidak memindahkan perbaikan ke *deployed* atau *production-verified*; hanya laporan akhir yang dihitung.
+
 Sebelum memeriksa, runner memastikan situs itu milik Anda lewat catatan TXT di `_xenon.<host>` atau berkas `/.well-known/xenon-site.txt`. Ini diulang di setiap pemeriksaan. Selama `runner start` berjalan, situs diperiksa sekali sehari, atau setiap jam bila ada perbaikan yang sudah di-merge dan belum selesai diverifikasi.
 
 Yang dilihat: sertifikat dan versi TLS, header keamanan, kuki, CORS, berkas yang tidak seharusnya publik, source map, pustaka dengan celah yang sudah dikenal, dan commit yang sedang berjalan. Runner hanya mengirim `GET` (dan satu jabat tangan TLS) ke host itu saja, paling banyak satu per detik dan 60 per pemeriksaan. Tombol **Stop checks** menghentikan pemeriksaan yang sedang berjalan dalam sekitar 10 detik. Nama dan versi pustaka publik dikirim ke api.osv.dev; nama situs Anda tidak.
@@ -393,7 +432,7 @@ Agar Xenon tahu commit mana yang berjalan, terbitkan `/.well-known/xenon-release
 - **Deployed:** situs sendiri menyebut commit yang memuat perbaikan itu.
 - **Production-verified:** probe untuk temuan itu pernah memperlihatkan masalahnya pada commit tanpa perbaikan, dan sekarang tidak lagi. Halaman yang error, pindah, atau meminta login tidak dihitung sebagai bukti. Jadi tulis probe **sebelum** perbaikannya di-deploy. `runner start` langsung memeriksa begitu pull request untuk temuan itu terbuka; tanpa itu, jalankan `check` sendiri.
 
-Probe adalah permintaan `GET` yang Anda tulis sendiri. Jangan arahkan ke alamat yang mengubah data. Commit dan digest berasal dari pengakuan situs itu sendiri; Xenon tidak bisa membuktikan bahwa situsnya jujur.
+Probe juga bisa ditulis di web, di lembar temuan (**Write a probe**): pilih situs, path dan jawaban yang diharapkan. Probe itu baru disimpan setelah Anda menyetujuinya dengan passkey; runner memeriksa tanda tangan atas probe persis itu, hanya untuk host di `projects.json`-nya, lalu menyimpannya di `~/.xenon/site-probes`. Bila `projects.json` punya probe untuk temuan yang sama, yang di `projects.json` yang dipakai. Batas 20 probe berlaku untuk gabungan keduanya. Menghapus probe memakai jalur yang sama. Probe adalah permintaan `GET` yang Anda tulis sendiri. Jangan arahkan ke alamat yang mengubah data. Commit dan digest berasal dari pengakuan situs itu sendiri; Xenon tidak bisa membuktikan bahwa situsnya jujur.
 
 ### Mengubah infrastruktur
 

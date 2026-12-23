@@ -4,6 +4,12 @@ const result = z.object({
   ruleId: label,
   level: z.enum(["error", "warning", "note", "none"]).optional(),
   message: z.object({ text: z.string().trim().min(1).max(3000) }),
+  /** Where `normalize` found it in the original file, which may have had more. */
+  xenonRef: z
+    .string()
+    .regex(/^runs\[\d{1,5}\]\.results\[\d{1,7}\]$/)
+    .optional()
+    .catch(undefined),
   partialFingerprints: z
     .object({ primaryLocationLineHash: label })
     .optional()
@@ -52,6 +58,9 @@ const secrets = new RegExp(
     /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*-----|$)/,
     /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/, // credentials in a URL
     /bearer\s+\S+/,
+    // Request and response headers that scanners of live sites copy into their messages.
+    /\b(?:set-)?cookie["']?\s*[:=]\s*[^'"\n]+/,
+    /\bauthorization["']?\s*[:=]\s*[^'"\n]+/,
     /(?:password|passwd|secret|token|api[_-]?key)["']?\s*[:=]\s*\S+/,
     /\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/, // JWT
     /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/,
@@ -127,7 +136,8 @@ export async function parse(input: unknown) {
         tool: clean(tool),
         rule: clean(r.ruleId),
         title,
-        path: clean(uri.split(/[?#]/)[0]),
+        // A web scanner's findings differ by their query; a file's never do.
+        path: clean(/^https?:\/\//i.test(uri) ? uri.split("#")[0] : uri.split(/[?#]/)[0]),
         line,
         level,
         refs: [] as string[],
@@ -136,7 +146,7 @@ export async function parse(input: unknown) {
       if (f.level !== level || f.title !== title || f.line !== line)
         f.conflict = true;
       if (levels.indexOf(level) < levels.indexOf(f.level)) f.level = level;
-      f.refs.push("runs[" + i + "].results[" + j + "]");
+      f.refs.push(r.xenonRef ?? "runs[" + i + "].results[" + j + "]");
       groups.set(key, f);
     }
   }

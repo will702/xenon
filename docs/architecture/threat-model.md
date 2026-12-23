@@ -33,8 +33,19 @@ Provider keys, repository and cloud credentials, source code, findings, approval
 | Dishonest server | Learn a cloud token, trigger changes | Tokens never leave the runner; Terraform output is not sent; the approval is verified before the runner plans or applies | 6 |
 | Hostile repository | Run code on the host through Git | Own bare copy; hooks, filters and repository settings are never used | 3 |
 | Stolen runner key | Push or approve | A push still needs a passkey signature; the key can be revoked at once | 3 |
+| Typed webhook address | SSRF into the server's network | Public HTTPS only, no query, no IP literals; per kind an exact host pattern; DNS checked at every send and pinned in Node; no redirects; 64 KB reply cap; 15 s timeout | B5 |
+| Someone who reads a webhook's channel | Learn findings | Events carry only the contract's fields: counts, IDs, states, host and check names; no titles, paths, code, output or secrets. The schema refuses anything else before it is queued | B5 |
+| Forged or replayed webhook | Make a receiver act on a fake event | HMAC-SHA-256 over `time.body` with a per-hook secret shown once; the event ID lets the receiver refuse a repeat | B5 |
+| Leaked database | Read webhook URLs, which are credentials | URLs sealed with AES-GCM under a key derived from `XENON_SECRET`, bound to the workspace and the hook | B5 |
+| Dishonest server | Create tickets in a team's tracker | `send-ticket` is automatic, so a dishonest server can create tickets in trackers the runner's owner listed, with text it chooses. It cannot reach other trackers, read tracker contents beyond its own markers, or learn the token, which stays on the runner. Accepted for now; making it an approved action would remove the risk | B6 |
+| Public tracker | Expose an unfixed problem | No finding title in tickets; paths only with `sharePath`; public GitHub repositories refused without `allowPublic` | B6 |
+| Dishonest server | Point a probe at a page that changes data | A probe from the web is kept only after a passkey signs its exact text, checked on the runner; only GET, only hosts in projects.json. The person still has to read it: a signed `GET /delete?id=1` is still harmful | B4 |
+| Stolen client key or MCP agent | Hammer a site with checks, or change sites | Client keys only read sites and start a check of a site already added, at most once per 10 minutes per site; adding, removing and switching sites needs a passkey session | A8 |
+| Hostile site content | Steer an agent through check details | Triage sees only check names and outcomes with aliased hosts; MCP marks details as untrusted; a suggested probe is only a draft a person signs | A8 |
 
 ## Known limits
+
+- **A webhook can be sent twice.** If the server stops after sending and before recording it, the event goes again with the same ID. Receivers should ignore IDs they have seen.
 
 - **Secret detection is by pattern.** An unusual secret can still reach the model.
 - **DNS rebinding on Workers.** The name is checked just before the request, but the request resolves it again. A hostile DNS server could answer differently. Custom URLs therefore have their own flag, off by default.
