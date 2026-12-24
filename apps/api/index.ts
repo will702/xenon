@@ -5,9 +5,8 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import before from "../../fixtures/before.json" with { type: "json" };
 import after from "../../fixtures/after.json" with { type: "json" };
-import { align, parse, compare, redact } from "../../packages/reports/index.ts";
-import { coverage } from "../../packages/reports/coverage.ts";
-import { describe, dropped as droppedList, merge, normalize } from "../../packages/reports/normalize.ts";
+import { redact } from "../../packages/reports/index.ts";
+import { dropped as droppedList } from "../../packages/reports/normalize.ts";
 import { missing, probe, ProviderError } from "../../packages/providers/index.ts";
 import { isHost } from "../../packages/providers/address.ts";
 import { analyze } from "../../packages/agent/index.ts";
@@ -22,6 +21,7 @@ import { jobs, sitesOn, startCheck } from "./jobs.ts";
 import { runner } from "./runner.ts";
 import { hooks } from "./hooks.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
+import { importReport } from "./report.ts";
 import { change, createSpace, erase, leased, sample } from "./space.ts";
 import { checkpoint, latest, publishes, type Publishing } from "./checkpoint.ts";
 import { choose, connect, disconnect, forget, type Settings } from "./engine.ts";
@@ -258,52 +258,16 @@ app.all("/api/:action", async (c) => {
     const raw = demo ? (action === "import" ? before : after) : body.report;
     // Clients normalize big files before sending; what they left out is only shown, never trusted further.
     const told = droppedList.catch([]).parse(body.dropped ?? []);
-    let normal: ReturnType<typeof normalize>;
+    let made: Awaited<ReturnType<typeof importReport>>;
     try {
-      normal = normalize(raw);
+      made = await importReport(c.env.REPORTS, id, data, raw, told, action, demo);
     } catch (e) {
-      throw bad(e instanceof z.ZodError ? e.issues[0].message : (e as Error).message);
+      if (e instanceof HTTPException) throw e;
+      throw bad((e as Error).message);
     }
-    const findings = await parse(normal.report).catch(() => {
-      throw bad("This report could not be read after normalizing it. Use a SARIF 2.1.0 report.");
-    });
-    const left = merge(told, normal.dropped),
-      lost = left.reduce((n, d) => n + d.count, 0);
-    const report = crypto.randomUUID();
-    const copy = JSON.stringify(findings);
-    evidence = await digest(copy);
-    await c.env.REPORTS.put(id + "/" + report, copy);
-    if (action === "import") {
-      data.demo = demo;
-      data.findings = findings;
-      data.report = report;
-      delete data.run;
-      delete data.after;
-      delete data.coverage;
-      delete data.verification;
-      data.decisions = [];
-      data.chat = [];
-      if (left.length) data.dropped = left;
-      else delete data.dropped;
-      delete data.afterDropped;
-      const levels: Record<string, number> = {};
-      for (const f of findings) levels[f.level] = (levels[f.level] ?? 0) + 1;
-      raised.push({ type: "report.imported", levels });
-      event = "Report imported · " + findings.length + " findings · " + (lost ? lost + " left out · " : "") + report;
-    } else {
-      data.after = align(data.findings, findings);
-      // The normalized report: a run that lost results there proves no coverage.
-      data.coverage = coverage(normal.report, compare(data.findings, findings).missing);
-      delete data.verification;
-      if (left.length) data.afterDropped = left;
-      else delete data.afterDropped;
-      event =
-        "Follow-up loaded · " +
-        compare(data.findings, findings).missing.length +
-        " not seen · " +
-        (lost ? lost + " left out · " : "") +
-        report;
-    }
+    event = made.event;
+    evidence = made.evidence;
+    raised.push(...made.raised);
   } else if (action === "analyze") {
     if (data.decisions.length)
       throw bad("Import a new report before running another analysis.");

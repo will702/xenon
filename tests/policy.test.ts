@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { allowed, type Actor } from "../packages/policy/index.ts";
+import { allowed, belt, beltTool, gate, type Actor } from "../packages/policy/index.ts";
 import { redact } from "../packages/reports/index.ts";
 import { aliases } from "../packages/agent/tools.ts";
 import { harness } from "./harness.ts";
@@ -12,6 +12,40 @@ it("denies everything that is not listed", () => {
   expect(allowed("constructor" as Actor, "decide")).toBe(false);
   expect(allowed("owner", "decide")).toBe(true);
   expect(allowed("agent:triage", "answer")).toBe(false);
+});
+it("lets an agent that tests use the belt and the MCP tools listed for it, and nothing else", () => {
+  for (const name of ["port_scan", "http_probe", "crawl", "vuln_scan", "fuzz", "xss_check", "sqli_check", "report_finding", "finish_engagement"]) {
+    expect(allowed("agent:pentest", name), name).toBe(true);
+    expect(beltTool(name), name).toBe(belt.has(name));
+  }
+  // It never touches code, never decides, and never runs a command of its own.
+  for (const name of ["run_command", "edit_file", "git_commit", "scan", "propose", "decide", "deploy", "run-engagement", "__proto__", "constructor", ""])
+    expect(allowed("agent:pentest", name), name).toBe(false);
+  expect(beltTool("run_command")).toBe(false);
+  // MCP tools: written `<server>__<tool>`, admitted by exact name.
+  for (const name of ["chrome__navigate_page", "chrome__evaluate_script", "chrome__take_snapshot", "rea__list_procedures", "rea__procedure_pseudo_code"])
+    expect(allowed("agent:pentest", name), name).toBe(true);
+  for (const name of [
+    "chrome__install_extension", "chrome__trigger_extension_action", "chrome__upload_file", "chrome__mock_network", "chrome__evaluate", "chrome__", "__navigate_page",
+    "rea__start_gdb_session", "rea__inspect_adb_client", "rea__export_evidence_bundle", "artex__artex_create_task", "artex__artex_get_task", "msf__run",
+  ])
+    expect(allowed("agent:pentest", name), name).toBe(false);
+  // No other agent is offered a server at all.
+  for (const actor of ["agent:fix", "agent:code", "agent:triage", "agent:verify", "agent:ask", "agent:audit", "runner", "client"] as const)
+    expect(allowed(actor, "chrome__navigate_page"), actor).toBe(false);
+  // The audit agent reads and hands in; a second run of it gives a verdict.
+  for (const name of ["list_files", "read_file", "search_code", "submit_unit_findings", "verdict"]) expect(allowed("agent:audit", name), name).toBe(true);
+  for (const name of ["edit_file", "delete_file", "run_command", "install", "git_commit", "port_scan"]) expect(allowed("agent:audit", name), name).toBe(false);
+});
+it("keeps an engagement behind a passkey account that types its name", () => {
+  expect(gate("run-engagement")).toBe("confirm");
+  for (const name of ["engage", "engagements", "engagement-progress"]) {
+    expect(allowed("account", name), name).toBe(true);
+    for (const actor of ["owner", "client", "agent:triage", "agent:pentest"] as const) expect(allowed(actor, name), actor).toBe(false);
+  }
+  for (const name of ["belt", "engagement", "engaged"]) expect(allowed("runner", name), name).toBe(true);
+  expect(allowed("account", "engaged")).toBe(false);
+  expect(allowed("account", "belt")).toBe(false);
 });
 it("removes secrets in the shapes people paste", () => {
   for (const [text, secret] of [

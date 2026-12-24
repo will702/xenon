@@ -1,16 +1,20 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { allowed, gate } from "../../packages/policy/index.ts";
+import { allowed, belt, gate } from "../../packages/policy/index.ts";
 import { authorize, claim, create, finish, prepare, renew, settle, sweep, type Step } from "../../packages/jobs/index.ts";
-import { clean, redactCode } from "../../packages/reports/index.ts";
+import { clean, levels, parse, redactCode } from "../../packages/reports/index.ts";
+import { dropped as droppedList, normalize } from "../../packages/reports/normalize.ts";
 import { sha256 } from "../../packages/shared/seal.ts";
+import type { State } from "../../packages/shared/state.ts";
 import { site, type Space } from "./account.ts";
 import { isHost, txt } from "../../packages/providers/address.ts";
 import { probe } from "../../packages/runner/probe.ts";
-import { infraOn, jobsOn, sitesOn, trackerHost, type Tracker } from "./jobs.ts";
+import { readCharter } from "../../packages/runner/charter.ts";
+import { engagementsOn, infraOn, jobsOn, sitesOn, trackerHost, type Tracker } from "./jobs.ts";
 import { change } from "./space.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
+import { importReport } from "./report.ts";
 import type { Env } from "./index.ts";
 /** Longer than a push may take. After it, the step becomes unknown. */
 const lease = 10 * 60000;
@@ -141,6 +145,12 @@ runner.post("/:step", async (c) => {
       })).max(20),
     }).parse(body);
     await db.prepare("UPDATE runners SET trackers=? WHERE id=?").bind(JSON.stringify(trackers), me.id).run();
+    return c.json({ ok: true });
+  }
+  if (step === "belt") {
+    // What this runner can test with. Only tools the policy knows count, so the web offers an engagement only where one can run.
+    const { tools } = z.object({ tools: z.array(z.string().regex(/^[\w-]{1,40}$/)).max(40) }).parse(body);
+    await db.prepare("UPDATE runners SET belt=? WHERE id=?").bind(JSON.stringify([...new Set(tools.filter((t) => belt.has(t)))]), me.id).run();
     return c.json({ ok: true });
   }
   if (step === "claim") return c.json({ step: (await claim(db, me.space, me.id, lease, now)) ?? null });
@@ -363,5 +373,130 @@ runner.post("/:step", async (c) => {
     const input = z.object({ ok: z.boolean(), output: z.string().max(20000) }).parse(body);
     return c.json({ ok: await finish(db, held, me.id, input, now) });
   }
-  throw refuse("That request is not valid.");
+  if (held.action !== "run-engagement") throw refuse("That step is not an engagement.");
+  if (!engagementsOn(c.env)) throw refuse("This server runs no engagements.", 403);
+  /** Without a used signature nothing may have been sent, so nothing about it is believed. */
+  const signed = () =>
+    db.prepare("SELECT 1 FROM approvals WHERE job=? AND n=? AND space=? AND status='used'").bind(job, n, me.space).first();
+  if (step === "engagement") {
+    const { progress } = z
+      .object({
+        progress: z
+          .strictObject({
+            phase: z.string().trim().min(1).max(60).transform(clean),
+            done: z.number().int().min(0).max(10000),
+            note: z.string().max(1000).transform((s) => clean(redactCode(s))).optional(),
+          })
+          .optional(),
+      })
+      .parse(body);
+    const name = readCharter(held.plan).name,
+      word = progress ? JSON.stringify({ at: now, ...progress }) : null,
+      begun = () => db.prepare("SELECT 1 FROM engagements WHERE job=? AND space=? AND started IS NOT NULL").bind(job, me.space).first();
+    if (!(await begun())) {
+      const proof = await db.prepare("SELECT text FROM approvals WHERE job=? AND n=? AND space=? AND status='used'").bind(job, n, me.space).first<{ text: string }>();
+      if (!proof) throw refuse("That engagement was never approved.", 403);
+      // Said once, in the ledger. The signature that let it start is its evidence.
+      await log(
+        "Engagement started · " + clean(name),
+        await sha256(proof.text),
+        [
+          db
+            .prepare("INSERT INTO engagements(job,space,progress,started,created) VALUES(?,?,?,?,?) ON CONFLICT(job) DO UPDATE SET progress=excluded.progress,started=excluded.started")
+            .bind(job, me.space, word, now, now),
+        ],
+        begun,
+        [{ type: "engagement.started", job, name }],
+      );
+      return c.json({ ok: true });
+    }
+    await db
+      .prepare("INSERT INTO engagements(job,space,progress,created) VALUES(?,?,?,?) ON CONFLICT(job) DO UPDATE SET progress=excluded.progress")
+      .bind(job, me.space, word, now)
+      .run();
+    return c.json({ ok: true });
+  }
+  if (step !== "engaged") throw refuse("That request is not valid.");
+  const r = z
+    .object({
+      state: z.enum(["done", "stopped", "failed"]),
+      levels: z.partialRecord(z.enum(levels), z.number().int().min(0).max(200)),
+      /** Addresses the tools reached that the charter does not cover. Xenon's own tools cannot leave any; a separate engine can. */
+      outside: z.array(z.string().trim().min(1).max(253)).max(50),
+      stopped: prose,
+      report: z.unknown().optional(),
+      dropped: droppedList.optional(),
+    })
+    .parse(body);
+  if (!(await signed())) throw refuse("That engagement was never approved.", 403);
+  const kept = () => db.prepare("SELECT 1 FROM engagements WHERE job=? AND space=? AND result IS NOT NULL").bind(job, me.space).first();
+  // Said once. A runner that asks again after a break changes nothing.
+  if (await kept()) return c.json({ ok: true });
+  const charter = readCharter(held.plan),
+    outside = r.outside.length ? " · CAREFUL: reached " + r.outside.length + " addresses outside its charter" : "",
+    said = (r.state === "done" ? "Engagement done" : r.state === "stopped" ? "Engagement stopped" : "Engagement failed") + " · " + clean(charter.name),
+    ended = (levels: object): Raised[] => [{ type: "engagement.finished", job, name: charter.name, levels, state: r.state }];
+  /** A run that broke off replaces nothing unless it found something worth keeping. */
+  const found = (raw: unknown) => {
+    try {
+      return normalize(raw).report.runs.some((run) => run.results.length > 0);
+    } catch {
+      return false;
+    }
+  };
+  if (r.report && charter.report === "import" && (r.state === "done" || found(r.report))) {
+    const told = droppedList.catch([]).parse(r.dropped ?? []);
+    for (let i = 0; i < 5; i++) {
+      // Read again every time: the report becomes the workspace's state, which may have changed meanwhile.
+      const row = (await db.prepare("SELECT * FROM spaces WHERE id=?").bind(me.space).first<Space>())!;
+      const data: State = JSON.parse(row.data);
+      let made: Awaited<ReturnType<typeof importReport>>;
+      try {
+        made = await importReport(c.env.REPORTS, me.space, data, r.report, told);
+      } catch (e) {
+        throw refuse((e as Error).message);
+      }
+      const json = JSON.stringify(data);
+      if (new TextEncoder().encode(json).length > 1500000) throw refuse("This workspace is full.");
+      // What was found is counted here, from the report, not taken from the runner.
+      const imported = made.raised[0],
+        counted: Record<string, number> = imported?.type === "report.imported" ? (imported.levels as Record<string, number>) : {},
+        result = JSON.stringify({ state: r.state, levels: counted, outside: r.outside, stopped: r.stopped ?? null });
+      const changed = await change(db, row, { json, event: made.event + " · engagement " + clean(charter.name) + outside, actor: "runner", evidence: made.evidence });
+      const head = "EXISTS(SELECT 1 FROM spaces WHERE id=? AND head=?)";
+      const [done] = await db.batch([
+        changed,
+        // Only with its ledger entry: a head is there exactly once.
+        db.prepare("INSERT OR IGNORE INTO engagements(job,space,created) SELECT ?,?,? WHERE " + head).bind(job, me.space, now, me.space, changed.head),
+        db.prepare("UPDATE engagements SET result=? WHERE job=? AND space=? AND " + head).bind(result, job, me.space, me.space, changed.head),
+        ...raise(c.env, db, me.space, [...made.raised, ...ended(counted)], { sql: head, binds: [me.space, changed.head] }),
+      ]);
+      if (done.meta.changes) {
+        soon(c, deliver(c.env, { space: me.space }));
+        return c.json({ ok: true });
+      }
+    }
+    throw refuse("This workspace is busy. Try again.", 409);
+  }
+  // Its report waits for a person to import it. Read here too, so nothing unusable is kept to be found later.
+  const key = r.report && charter.report === "manual" ? me.space + "/engagements/" + job : null;
+  if (key) {
+    const normal = normalize(r.report);
+    await parse(normal.report);
+    await c.env.REPORTS.put(key, JSON.stringify(normal.report));
+  }
+  const total = Object.values(r.levels).reduce((n: number, x) => n + (x ?? 0), 0),
+    id = crypto.randomUUID(),
+    hash = await sha256(JSON.stringify([id, job, r.state, r.levels, r.outside, r.stopped ?? null]));
+  await log(
+    said + " · " + total + " findings" + outside + (key ? " · its report waits to be imported" : "") + (r.stopped ? " · " + r.stopped : ""),
+    hash,
+    [
+      db.prepare("INSERT OR IGNORE INTO engagements(job,space,created) VALUES(?,?,?)").bind(job, me.space, now),
+      db.prepare("UPDATE engagements SET result=?,report=? WHERE job=? AND space=? AND EXISTS(SELECT 1 FROM spaces WHERE id=? AND evidence=?)").bind(JSON.stringify({ state: r.state, levels: r.levels, outside: r.outside, stopped: r.stopped ?? null }), key, job, me.space, me.space, hash),
+    ],
+    kept,
+    ended(r.levels),
+  );
+  return c.json({ ok: true });
 });

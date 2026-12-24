@@ -17,6 +17,7 @@ import { openRepo, remote, type Repo, type Token } from "./git.ts";
 import type { Project } from "./session.ts";
 import { mostProbes, probe, probeId } from "./probe.ts";
 import { access, infraPlan, isInfra, planning, readInfra, type Target } from "./infra.ts";
+import { readCharter, type Charter } from "./charter.ts";
 import { busy, type openSandbox } from "./sandbox.ts";
 import { inspect, owned, Stopped, visitor, type Answer, type Door, type Result } from "./site.ts";
 /**
@@ -438,6 +439,11 @@ export function supervisor(o: {
             await call("settle", { job: s.job, n: s.n, happened, evidence: happened ? "The probe file holds what was approved" : "The probe file was not changed" });
             continue;
           }
+          if (s.action === "run-engagement") {
+            // It did not finish, and is never started again. Requests may have reached the targets meanwhile.
+            await call("settle", { job: s.job, n: s.n, happened: false, evidence: "The engagement broke off. What it sent may have reached the targets. It is not started again." });
+            continue;
+          }
           if (s.action !== "push" && s.action !== "open-pr") continue;
           const plan = readPlan(s.plan);
           const project = known(plan.remote),
@@ -691,6 +697,49 @@ export function supervisor(o: {
         })),
       );
       await call("trackers", { trackers });
+      // What this machine can test with. The tool belt says what it has.
+      await call("belt", { tools: [] });
+    },
+    /**
+     * Whether the charter may be acted on from here, today. Asked before the signature is used,
+     * so nothing is spent on a target that is not proven or no longer allowed.
+     */
+    async permitted(c: Charter) {
+      const said = c.authorization;
+      if (said.basis === "authorized") {
+        if (said.until < new Date().toISOString().slice(0, 10)) throw Error("The authorization for " + c.name + " ran out on " + said.until + ".");
+        return;
+      }
+      // Ours: shown again now, the way every site check shows it.
+      for (const t of c.targets) {
+        if (t.kind !== "host") continue;
+        const { site } = (await call("site", { host: t.host })) as { site: Site | null };
+        if (!site?.enabled) throw Error("Add " + t.host + " as a site and turn its checks on first, so this runner can prove it is yours.");
+        const how = await owned(visitor(t.host, { ...o.door, go: async () => {} }), site.token, o.door?.txt);
+        await call("site-proof", { host: t.host, how: how ?? null });
+        if (!how) throw Error("Nothing at " + t.host + " shows that it is yours. Connect says what to put there.");
+      }
+    },
+    /**
+     * An engagement: what a person signed, checked here like every other privileged step. The tools
+     * then run on their own inside the charter. The network keeps them there; nobody is asked again.
+     */
+    async engage(step: Step): Promise<Charter> {
+      const c = readCharter(step.plan);
+      await this.permitted(c);
+      // A probe has no commit; the signature still names one, so both are zeros.
+      const live = { repository: "", domain: c.name, environment: "", base: none, target: none };
+      const { approval } = await call("approval", step);
+      const a =
+        approval &&
+        (await approved(me, approval, {
+          user: me.user, space: me.space, job: step.job, step: step.n, action: "run-engagement", ...live, plan: await sha256(step.plan),
+        }).catch(() => undefined));
+      if (!a) throw Error("There is no valid signature for this exact charter.");
+      if (!(await call("authorize", { ...step, live })).ok) throw Error("The server withdrew the approval.");
+      // On disk before acting, so a crash cannot use it again.
+      mark(home, "used", await sha256(a.id));
+      return c;
     },
     /**
      * A probe someone wrote on the web. It is kept only with a passkey signature over this
@@ -760,6 +809,10 @@ export function supervisor(o: {
         else if (step.action === "check-site") result = { ok: true, output: await this.checkNow(step) };
         else if (step.action === "send-ticket") result = { ok: true, output: await this.sendTicket(step) };
         else if (step.action === "set-probe") result = { ok: true, output: await this.setProbe(step) };
+        else if (step.action === "run-engagement") {
+          await this.engage(step);
+          throw Error("This runner has no tools to test with yet.");
+        }
         else if (step.action !== "push" && step.action !== "open-pr") throw Error("This runner does not do that.");
         else result = { ok: true, output: await act(step) };
       } catch (e) {
