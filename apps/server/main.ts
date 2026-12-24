@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { app, purge, type Env } from "../api/index.ts";
 import { checkpoint } from "../api/checkpoint.ts";
+import { deliver } from "../api/events.ts";
 import { folder, limiter, migrate, pinnedFetch, sqlite } from "./bindings.ts";
 
 const port = Number(process.env.PORT ?? 8787);
@@ -21,6 +22,21 @@ const { db, d1 } = sqlite(join(data, "xenon.db"));
 const applied = migrate(db, resolve("migrations"));
 if (applied.length) console.log("migrasi:", applied.join(", "));
 
+// Accounts, runners and jobs only answer on the exact origin. Behind the
+// Caddy profile that is https://DOMAIN, so use it when nothing else is set.
+const origin =
+  process.env.XENON_ORIGIN ||
+  (process.env.DOMAIN ? "https://" + process.env.DOMAIN : undefined);
+const features = (process.env.XENON_FEATURES ?? "")
+  .split(",")
+  .map((v) => v.trim());
+if (features.includes("accounts") && !origin)
+  console.warn(
+    "Peringatan: fitur accounts aktif tetapi XENON_ORIGIN (atau DOMAIN) kosong. Akun, runner, jobs, sites dan infra akan menolak semua permintaan.",
+  );
+if (features.includes("jobs") && !features.includes("accounts"))
+  console.warn("Peringatan: fitur jobs perlu fitur accounts.");
+
 const env: Env = {
   DB: d1,
   REPORTS: folder(join(data, "reports")),
@@ -28,12 +44,16 @@ const env: Env = {
     Number(process.env.RATE_LIMIT ?? 30),
     Number(process.env.RATE_PERIOD ?? 60),
   ),
+  RUNNER_LIMIT: limiter(
+    Number(process.env.RUNNER_RATE_LIMIT ?? 300),
+    Number(process.env.RATE_PERIOD ?? 60),
+  ),
   GEMINI_API_KEY: process.env.GEMINI_API_KEY || undefined,
   GEMINI_MODEL: process.env.GEMINI_MODEL || undefined,
   GEMINI_THINKING: process.env.GEMINI_THINKING || undefined,
   XENON_SECRET: process.env.XENON_SECRET || undefined,
   XENON_FEATURES: process.env.XENON_FEATURES || undefined,
-  XENON_ORIGIN: process.env.XENON_ORIGIN || undefined,
+  XENON_ORIGIN: origin,
   XENON_CHECKPOINT_KEY: process.env.XENON_CHECKPOINT_KEY || undefined,
   XENON_CHECKPOINT_REPO: process.env.XENON_CHECKPOINT_REPO || undefined,
   XENON_CHECKPOINT_TOKEN: process.env.XENON_CHECKPOINT_TOKEN || undefined,
@@ -109,6 +129,8 @@ const hourly = () => {
 };
 hourly();
 const timer = setInterval(hourly, 60 * 60 * 1000);
+// Webhook deliveries that failed are tried again on their own schedule; this only looks often enough.
+const retry = setInterval(() => void deliver(env, { limit: 100 }).catch((e) => console.error("pengiriman gagal", e)), 60 * 1000);
 
 const server = serve({ fetch: root.fetch, port, hostname: host }, (info) =>
   console.log(
@@ -118,6 +140,7 @@ const server = serve({ fetch: root.fetch, port, hostname: host }, (info) =>
 for (const signal of ["SIGINT", "SIGTERM"])
   process.on(signal, () => {
     clearInterval(timer);
+    clearInterval(retry);
     server.close(() => {
       db.close();
       process.exit(0);

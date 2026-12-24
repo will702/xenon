@@ -1,5 +1,7 @@
 import { join } from "node:path";
 import { z } from "zod";
+import { at, mostProbes, probe, probeId } from "./probe.ts";
+export { mostProbes, probe, probeId };
 import { isHost } from "../providers/address.ts";
 import type { Tool } from "../providers/types.ts";
 import { codeTool } from "../policy/index.ts";
@@ -10,7 +12,6 @@ import { openRepo, type Token, type Work } from "./git.ts";
 import { infra } from "./infra.ts";
 import { openSandbox, type Result, type Sandbox } from "./sandbox.ts";
 import { scanWork } from "./scan.ts";
-const at = z.string().regex(/^\/(?!\/)[\x21-\x7e]{0,500}$/);
 /** Set by the person who runs the runner, never read from the repository. */
 export const project = z.strictObject({
   /** A full folder path or an https address. */
@@ -35,15 +36,29 @@ export const project = z.strictObject({
   into: z.string().regex(/^[\w][\w./-]{0,200}$/).default("main"),
   /** Infrastructure kept as Terraform files in this repository. */
   infra: infra.optional(),
+  /** Where approved tickets may be sent. The token is the name of an environment variable, never the token. */
+  trackers: z.record(
+    z.string().regex(/^[\w.-]{1,40}$/, "Name a tracker with letters, digits, dots and dashes"),
+    z.strictObject({
+      kind: z.enum(["issues", "jira", "linear"]),
+      /** owner/repo for issues, https://name.atlassian.net for Jira, the team ID for Linear. */
+      target: z.string().min(1).max(200),
+      token: z.string().regex(/^[A-Z][A-Z0-9_]{1,60}$/, "Name the environment variable that holds the token"),
+      project: z.string().optional(),
+      issueType: z.string().optional(),
+      /** Put the file path in the ticket. Off: a tracker can be read by more people than the code. */
+      sharePath: z.boolean().default(false),
+      /** Allow a public GitHub repository, where anyone can read open problems. */
+      allowPublic: z.boolean().default(false),
+    }),
+  ).refine((all) => Object.keys(all).length <= 10, "At most 10 trackers").default({}),
   /** The production site. Only this exact host is ever checked. */
   site: z.strictObject({
     host: z.string().refine(isHost, "Give a public host name, like shop.example.com"),
     /** Where the site says which commit it runs: {"commit": "…", "digest": "sha256:…"} */
     release: at.default("/.well-known/xenon-release.json"),
     /** For a finding, a page and what it must answer once the problem is gone. */
-    probes: z.record(z.string().min(1).max(50), z.strictObject({
-      path: at, status: z.number().int().optional(), absent: z.string().min(1).optional(), present: z.string().min(1).optional(),
-    }).refine((p) => p.status || p.absent || p.present, "Say what the page must answer")).refine((all) => Object.keys(all).length <= 20, "At most 20 probes").default({}),
+    probes: z.record(probeId, probe).refine((all) => Object.keys(all).length <= mostProbes, "At most 20 probes").default({}),
   }).optional(),
 });
 export type Project = z.infer<typeof project>;

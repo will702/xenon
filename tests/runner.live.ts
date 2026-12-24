@@ -174,10 +174,20 @@ try {
     const res = await fetch(url + "/api/runner/" + step, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + key }, body: JSON.stringify({ host: "shop.example.com", ...body }) });
     assert.equal(res.status, 200, await res.text());
   };
-  await asRunner("site-proof", { how: "DNS" });
+  // A file proof: the server checks DNS proofs itself, and there is no real record here.
+  await asRunner("site-proof", { how: "file" });
   await asRunner("site-report", { live: commit, results: [{ check: "Certificate", ok: true, detail: "Trusted, and valid for 60 more days." }, { check: "Cookies", ok: false, detail: "id lacks Secure" }, { check: "Known-vulnerable libraries", ok: null, detail: "No library names its version here, so nothing could be looked up." }] });
   await page.getByText("shop.example.com · 1 problem").click({ timeout: 15000 });
   await page.getByText("Problem · Cookies: id lacks Secure").waitFor();
+  // Probe now: until a runner has asked about the site, nobody can be sent.
+  const probe = page.getByRole("button", { name: "Probe now" });
+  await page.getByText("No runner knows this site yet.", { exact: false }).waitFor();
+  assert.ok(await probe.isDisabled());
+  await asRunner("site", {});
+  await page.getByText("Checked by laptop.").waitFor({ timeout: 15000 });
+  await probe.click();
+  // The real runner takes the job. Its projects.json has no site for this host, so it refuses.
+  await page.getByText("Failed: No project on this runner checks shop.example.com.").waitFor({ timeout: 30000 });
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "overflow at " + width);

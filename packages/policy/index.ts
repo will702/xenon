@@ -2,7 +2,8 @@
  * signed in with a passkey. `agent:*` is a model: it may read and propose, never decide. */
 export type Actor = "owner" | "account" | "client" | "agent:triage" | "agent:verify" | "agent:ask" | "agent:code" | "agent:fix" | "runner";
 const read = ["project_context", "inventory", "evidence", "prior_decisions"];
-const work = ["state", "proof", "import", "compare", "analyze", "verify"];
+// Reading sites and starting a check of one already added: never adding, removing or switching one on.
+const work = ["state", "proof", "import", "compare", "analyze", "verify", "sites", "check-site"];
 const own = [...work, "ask", "decide", "ticket", "key", "connect", "disconnect", "probe"];
 /** Tools that work on code, and the kind of action each one is. */
 const code = new Map([
@@ -22,15 +23,16 @@ const code = new Map([
 const fixing = [...code.keys()].filter((t) => t !== "git_commit");
 const rules: Record<Actor, ReadonlySet<string>> = {
   owner: new Set([...own, "register"]),
-  account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site"]),
+  account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress", "hooks", "hook-add", "hook-test", "hook-switch", "hook-drop", "send-ticket", "set-probe"]),
   client: new Set(work),
-  "agent:triage": new Set([...read, "propose", "defer", "finish"]),
+  // Site results are context for triage, never proof about a finding in code.
+  "agent:triage": new Set([...read, "site_results", "propose", "defer", "finish"]),
   "agent:verify": new Set([...read, "compare_reports", "verify"]),
   "agent:ask": new Set([...read, "compare_reports", "answer"]),
   "agent:code": new Set(code.keys()),
   "agent:fix": new Set([...fixing, "submit_fix", "false_positive"]),
   // It asks and reports. Approving is for people.
-  runner: new Set(["propose", "claim", "approval", "authorize", "finish", "unknown", "settle", "fixed", "reached", "open-fixes", "site", "site-proof", "site-report", "landed", "renew"]),
+  runner: new Set(["propose", "claim", "approval", "authorize", "finish", "unknown", "settle", "fixed", "reached", "open-fixes", "site", "site-proof", "site-report", "landed", "renew", "trackers", "exported"]),
 };
 /** What a step of a job needs before it runs. `confirm` also asks to type the target's name. */
 export type Gate = "auto" | "approve" | "confirm";
@@ -41,7 +43,11 @@ const gates = new Map<string, Gate>([
   ["edit", "auto"],
   ["commit", "auto"],
   ["check-site", "auto"],
+  // Automatic, so a dishonest server could make tickets in trackers the runner's owner allowed.
+  ["send-ticket", "auto"],
   ["push", "approve"],
+  // The runner keeps it and will send GET requests to that path from then on.
+  ["set-probe", "approve"],
   ["open-pr", "approve"],
   ["merge", "approve"],
   ["deploy", "approve"],
@@ -65,7 +71,7 @@ export const gateFor = (action: string, automatic: boolean): Gate =>
   automatic && optional.has(action) ? "auto" : gate(action);
 /** Automatic actions that leave a change behind. If a runner vanishes during one,
  * someone has to look before it runs again. */
-export const changing = ["edit", "commit"];
+export const changing = ["edit", "commit", "send-ticket"];
 /** Actions that also need the passkey used within the last few minutes. */
 const recent = new Set(["passkey", "remove", "save-key", "pair"]);
 export const needsRecent = (action: string) => recent.has(action);

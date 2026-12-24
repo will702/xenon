@@ -139,7 +139,8 @@ export function versions(text: string) {
 }
 const origin = "https://xenon-check.invalid";
 /** Look, never touch. Every request is a GET that any visitor could make. */
-export async function inspect(v: Visitor, advisories: typeof fetch = fetch, signal?: AbortSignal): Promise<Result[]> {
+/** `each` hears about every result as soon as it is known, before the whole check ends. */
+export async function inspect(v: Visitor, advisories: typeof fetch = fetch, signal?: AbortSignal, each?: (r: Result) => void): Promise<Result[]> {
   // One page that breaks off says nothing about the others. Some servers hang up on purpose.
   const look = (path: string, x?: Parameters<Visitor["get"]>[1]) =>
     v.get(path, x).catch((e) => {
@@ -147,7 +148,11 @@ export async function inspect(v: Visitor, advisories: typeof fetch = fetch, sign
       return undefined;
     });
   const out: Result[] = [];
-  const add = (check: string, ok: boolean | null, detail: string) => void out.push({ check, ok, detail: detail.slice(0, 500) });
+  const add = (check: string, ok: boolean | null, detail: string) => {
+    const r = { check, ok, detail: detail.slice(0, 500) };
+    out.push(r);
+    each?.(r);
+  };
   let home: Answer;
   try {
     home = await v.get("/", { origin, max: 1 << 20 });

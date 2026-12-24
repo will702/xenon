@@ -4,14 +4,18 @@ import { verifyAuthenticationResponse } from "@simplewebauthn/server";
 import { approvalChallenge, approvalText, readApproval, type Approval } from "../jobs/approval.ts";
 import { sha256 } from "../shared/seal.ts";
 import type { Step } from "../jobs/index.ts";
+import { connectors } from "../connectors/index.ts";
 import { z } from "zod";
 import { gate, gateFor } from "../policy/index.ts";
 import type { Fix } from "../agent/fix.ts";
 import { github, type Hub, type Pull } from "./github.ts";
+import { gitlab } from "./gitlab.ts";
+import { Refused } from "./forge.ts";
 import { isTest } from "./guard.ts";
 import { pullText, type Record } from "./pull.ts";
 import { openRepo, remote, type Repo, type Token } from "./git.ts";
 import type { Project } from "./session.ts";
+import { mostProbes, probe, probeId } from "./probe.ts";
 import { access, infraPlan, isInfra, planning, readInfra, type Target } from "./infra.ts";
 import { busy, type openSandbox } from "./sandbox.ts";
 import { inspect, owned, Stopped, visitor, type Answer, type Door, type Result } from "./site.ts";
@@ -36,6 +40,7 @@ type Site = { token: string; enabled: number; checked: number | null };
 type Landed = { id: string; finding: string; repository: string; merged: string; deployed: number };
 const release = z.object({ commit: z.string().regex(/^[0-9a-f]{40}$/), digest: z.string().regex(/^sha256:[0-9a-f]{64}$/).optional() });
 class Unclear extends Error {}
+const probePlan = z.strictObject({ host: z.string(), finding: probeId, probe: probe.nullable() });
 /** Files that a build service, an install or an editor may run without being asked. */
 const runs =
   /(^|\/)(\.github|\.gitlab|\.circleci|\.buildkite|\.husky|\.githooks|\.vscode|\.devcontainer)\/|(^|\/)(\.gitlab-ci\.yml|Jenkinsfile|azure-pipelines\.yml|\.gitmodules|\.npmrc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|\.envrc|\.pre-commit-config\.yaml|lefthook\.ya?ml|package\.json|setup\.py|conftest\.py|build\.rs|Makefile|Dockerfile)$/i;
@@ -110,10 +115,15 @@ export function supervisor(o: {
   env?: NodeJS.ProcessEnv;
   open?: typeof openSandbox;
   log?: (line: string) => void;
+  /** How trackers are reached; replaced in tests. */
+  send?: typeof fetch;
 }) {
   const { me, call, home } = o;
   const log = o.log ?? (() => {});
-  const hub = o.hub ?? github(o.token);
+  /** GitHub for github.com remotes, GitLab for any other https remote the owner wrote down. */
+  let hubs: { github?: Hub; gitlab?: Hub } = {};
+  const hubOf = (remote: string): Hub =>
+    o.hub ?? (/^https:\/\/github\.com\//.test(remote) ? (hubs.github ??= github(o.token)) : (hubs.gitlab ??= gitlab(o.token)));
   const repoFor = async (p: Project): Promise<Repo> =>
     openRepo(join(home, "repos", (await sha256(p.source)).slice(0, 32)), p.source, { token: o.token });
   /** Only destinations the person configured here, whatever the server says. */
@@ -122,8 +132,35 @@ export function supervisor(o: {
     if (!found) throw Error("No project on this runner pushes to that remote.");
     return found;
   };
+  /** Trackers come only from projects.json; the server can only name one of them. */
+  const trackerOf = (name: string) => {
+    for (const p of Object.values(o.projects)) if (Object.hasOwn(p.trackers ?? {}, name)) return p.trackers[name];
+    throw Error("No project on this runner has a tracker called " + name.slice(0, 40) + ".");
+  };
+  const ticketsTo = (name: string) => {
+    const t = trackerOf(name);
+    const token = (o.env ?? process.env)[t.token];
+    if (!token) throw Error("Set " + t.token + " for the tracker " + name + ".");
+    return connectors[t.kind]({ token, target: t.target, config: { project: t.project ?? "", issueType: t.issueType ?? "Task", allowPublic: t.allowPublic }, send: o.send }).ticket!;
+  };
+  const ticketPlan = z.object({
+    tracker: z.string(), ticket: z.string().regex(/^TK-\d+$/), finding: z.string().max(20), level: z.string().max(20),
+    action: z.string().max(450), check: z.string().max(450), owner: z.string().max(60), link: z.string().max(300), path: z.string().max(200).optional(),
+  });
+  /** Hashed, so the tracker never sees the workspace's ID. */
+  const markerOf = async (plan: { ticket: string; tracker: string }) => "xenon-" + (await sha256([me.space, plan.ticket, plan.tracker].join(":"))).slice(0, 24);
   const patrolled = new Map<string, number>(),
     hurried = new Set<string>();
+  /** Probes set from the web, kept here after a passkey approved each one. Not in `probes`, which holds commits. */
+  const probeFile = async (host: string) => join(home, "site-probes", (await sha256(host)).slice(0, 32) + ".json");
+  const stored = async (host: string): Promise<{ [id: string]: z.infer<typeof probe> }> => {
+    const f = await probeFile(host);
+    if (!existsSync(f)) return {};
+    const parsed = z.record(probeId, probe).safeParse(JSON.parse(readFileSync(f, "utf8")));
+    return parsed.success ? parsed.data : {};
+  };
+  /** projects.json wins when both name the same finding. */
+  const withProbes = async (site: NonNullable<Project["site"]>) => ({ ...site, probes: { ...(await stored(site.host)), ...site.probes } });
   /** Where this machine keeps the commit at which a probe last showed its problem. */
   const seenAt = async (site: NonNullable<Project["site"]>, id: string) =>
     join(home, "probes", await sha256(JSON.stringify([site.host, id, site.probes[id]])));
@@ -170,16 +207,16 @@ export function supervisor(o: {
     }
     if (!pr) return "Pushed " + plan.commit + " to " + plan.branch;
     const there = async () => {
-      const found = await hub.find(plan.remote, plan.branch, pr.into);
+      const found = await hubOf(plan.remote).find(plan.remote, plan.branch, pr.into);
       return found?.state === "open" && found.head === plan.commit ? found : undefined;
     };
     try {
-      const pull = (await there()) ?? (await hub.open(plan.remote, { ...pr, branch: plan.branch }));
+      const pull = (await there()) ?? (await hubOf(plan.remote).open(plan.remote, { ...pr, branch: plan.branch }));
       await proposed(plan, pull);
       return "Opened " + pull.url;
     } catch (e) {
-      if (/GitHub answered 4/.test((e as Error).message))
-        throw Error("The branch is pushed, but GitHub refused the pull request. Ask again with: xenon runner pr. " + (e as Error).message);
+      if (e instanceof Refused)
+        throw Error("The branch is pushed, but the pull request was refused. Ask again with: xenon runner pr. " + e.message);
       throw new Unclear("The pull request may or may not be open. It is checked again later.");
     }
   }
@@ -315,6 +352,7 @@ export function supervisor(o: {
       save();
       const { fix } = await call("fixed", {
         ...told, base, state, branch, commit, stopped, finding: id, model: mode + " " + (model ?? ""), repository: p.remote ?? name,
+        ...(result.probe ? { probe: result.probe } : {}),
         proofs: await Promise.all(proofs.map(async ({ detail, ...x }) => ({ ...x, hash: await sha256(detail) }))),
       });
       save(fix);
@@ -338,7 +376,7 @@ export function supervisor(o: {
       const r = recorded(commit);
       if (action === "open-pr" && r && !r.fix) await this.record(name, { title: r.title }, r.result);
       const pr = action === "open-pr" ? await pullFor(p, repo, what) : undefined;
-      if (pr) hub.parts(to);
+      if (pr) hubOf(to).parts(to);
       const plan = await pushPlan(repo, what, pr);
       const automatic =
         p.automaticPr && !!pr && r!.result.state === "test-verified" && !runs.test(r!.result.path) &&
@@ -384,6 +422,22 @@ export function supervisor(o: {
             await call("settle", { job: s.job, n: s.n, happened: !made.pending, evidence: made.pending ? "The same plan is still open" : "The code and what is there agree" });
             continue;
           }
+          if (s.action === "send-ticket") {
+            const plan = ticketPlan.parse(JSON.parse(s.plan));
+            const found = await ticketsTo(plan.tracker).find(await markerOf(plan));
+            if (found) await call("settle", { job: s.job, n: s.n, happened: true, evidence: "The ticket is there: " + found.url, url: found.url });
+            // A tracker's search can lag behind a create; not finding it at once proves nothing.
+            else if (Date.now() - ((s as { created?: number }).created ?? 0) > 15 * 60000)
+              await call("settle", { job: s.job, n: s.n, happened: false, evidence: "No ticket with its marker after 15 minutes." });
+            else log("A ticket for job " + s.job + " is not found yet. It is looked for again later.");
+            continue;
+          }
+          if (s.action === "set-probe") {
+            const plan = probePlan.parse(JSON.parse(s.plan));
+            const happened = JSON.stringify((await stored(plan.host))[plan.finding] ?? null) === JSON.stringify(plan.probe);
+            await call("settle", { job: s.job, n: s.n, happened, evidence: happened ? "The probe file holds what was approved" : "The probe file was not changed" });
+            continue;
+          }
           if (s.action !== "push" && s.action !== "open-pr") continue;
           const plan = readPlan(s.plan);
           const project = known(plan.remote),
@@ -396,7 +450,7 @@ export function supervisor(o: {
           let happened = now === plan.commit,
             evidence = "The branch is at " + now;
           if (happened && s.action === "open-pr") {
-            const pull = await hub.find(plan.remote, plan.branch, project.into);
+            const pull = await hubOf(plan.remote).find(plan.remote, plan.branch, project.into);
             happened = pull?.head === plan.commit;
             evidence += happened ? ". " + pull!.url : ". The push happened, but there is no pull request. Ask with: xenon runner pr";
             if (happened) await proposed(plan, pull!);
@@ -412,7 +466,7 @@ export function supervisor(o: {
     async watch() {
       for (const f of (await call("open-fixes", {})).fixes as { id: string; repository: string; branch: string; target: string; evidence: string }[]) {
         try {
-          const pull = await hub.find(f.repository, f.branch, known(f.repository).into);
+          const pull = await hubOf(f.repository).find(f.repository, f.branch, known(f.repository).into);
           if (!pull?.merged || pull.url !== f.evidence) continue;
           const more = pull.head === f.target ? "" : ", with commits that Xenon did not check";
           await call("reached", { fix: f.id, state: "merged", commit: pull.merged, evidence: pull.url + " was merged" + more });
@@ -445,12 +499,21 @@ export function supervisor(o: {
     async check(name: string, outer?: AbortSignal): Promise<{ live?: string; results: Result[] }> {
       const p = Object.hasOwn(o.projects, name) ? o.projects[name] : undefined;
       if (!p?.site) throw Error("That project has no site configured on this runner.");
-      return alone(p.site.host, () => this.look(p, p.site!, outer));
+      const site = await withProbes(p.site);
+      return alone(site.host, () => this.look(p, site, outer));
     },
     async look(p: Project, where: NonNullable<Project["site"]>, outer?: AbortSignal): Promise<{ live?: string; results: Result[] }> {
       if (gate("check-site") !== "auto") throw Error("Checking a site is not allowed.");
       const { host, probes } = where;
-      const ask = async () => (await call("site", { host })).site as Site | null;
+      // Results so far ride along on the questions that are asked anyway, not one request each.
+      const partial: Result[] = [];
+      let sent = 0;
+      const ask = async () => {
+        const fresh = partial.length > sent ? partial.slice(0, 60) : undefined;
+        const out = (await call("site", fresh ? { host, progress: fresh } : { host })).site as Site | null;
+        if (fresh) sent = fresh.length;
+        return out;
+      };
       const site = await ask();
       if (!site) throw Error("Add " + host + " in Connect first.");
       if (!site.enabled) throw Error("Checks of " + host + " are turned off in Connect.");
@@ -465,8 +528,8 @@ export function supervisor(o: {
         if (!now?.enabled || now.token !== site.token) halt.abort();
         return !halt.signal.aborted;
       };
-      // Also while a slow page is still loading.
-      const timer = setInterval(still, Math.max(every, 100));
+      // Also while a slow page is still loading. Every five seconds, for the results so far.
+      const timer = setInterval(still, Math.max(Math.min(every, 5 * (o.door?.pause ?? 1000)), 100));
       try {
         const v = visitor(host, {
           ...o.door,
@@ -488,8 +551,11 @@ export function supervisor(o: {
           }
         };
         const live = await running();
-        const results = await inspect(v, o.door?.advisories, signal);
-        const add = (check: string, ok: boolean | null, detail: string) => void results.push({ check, ok, detail });
+        const results = await inspect(v, o.door?.advisories, signal, (r) => partial.push(r));
+        const add = (check: string, ok: boolean | null, detail: string) => {
+          results.push({ check, ok, detail });
+          partial.push({ check, ok, detail });
+        };
         if (!live) {
           add("Live commit", null, "The site does not say which commit it runs, so no fix can count as deployed.");
           for (const id of Object.keys(probes)) add("Fix " + id, null, "Not looked at, because the live commit is unknown.");
@@ -555,6 +621,8 @@ export function supervisor(o: {
         return { live: live?.commit, results };
       } finally {
         clearInterval(timer);
+        // The report clears them too; this is for a check that failed or was stopped.
+        if (partial.length) await call("site", { host, progress: null }).catch(() => {});
       }
     },
     /**
@@ -567,14 +635,15 @@ export function supervisor(o: {
         try {
           const { site } = (await call("site", { host: p.site.host })) as { site: Site | null };
           if (!site?.enabled) continue;
+          const all = await withProbes(p.site);
           const ours = (f: { repository: string }) => !!p.remote && f.repository === remote(p.remote);
           const open = ((await call("open-fixes", {})).fixes as { id: string; finding: string; repository: string }[]).filter(ours),
             landed = ((await call("landed", {})).fixes as Landed[]).filter(ours);
           let coming = landed.some((f) => !f.deployed),
             hurry = false;
           for (const f of [...open, ...landed]) {
-            if (!Object.hasOwn(p.site.probes, f.finding)) continue;
-            const seen = existsSync(await seenAt(p.site, f.finding)),
+            if (!Object.hasOwn(all.probes, f.finding)) continue;
+            const seen = existsSync(await seenAt(all, f.finding)),
               deployed = "deployed" in f && !!f.deployed;
             // Live without ever having been seen broken: looking again cannot change that.
             if (deployed && !seen) continue;
@@ -591,6 +660,96 @@ export function supervisor(o: {
         }
       }
     },
+    /**
+     * A check someone started from the web. The server names the host; only a project
+     * in projects.json with exactly that site can be checked, whatever the server says.
+     */
+    async checkNow(step: Step) {
+      const name = Object.keys(o.projects).find((n) => o.projects[n].site?.host === step.plan);
+      if (!name) throw Error("No project on this runner checks " + step.plan.slice(0, 253) + ".");
+      const stop = new AbortController();
+      // The lease is ten minutes; sixty slow pages can take longer. A refusal means it was called off.
+      const keep = setInterval(
+        () => void call("renew", { job: step.job, n: step.n }).then((r) => r.ok || stop.abort(), () => {}),
+        3 * 60000,
+      );
+      try {
+        const { results } = await this.check(name, stop.signal);
+        const wrong = results.filter((r) => r.ok === false).length,
+          open = results.filter((r) => r.ok === null).length;
+        return `Checked ${step.plan}: ${wrong} ${wrong === 1 ? "problem" : "problems"}, ${open} not known.`;
+      } finally {
+        clearInterval(keep);
+      }
+    },
+    /** Tell the server which trackers this runner can send to, so the web can offer them. */
+    async announce() {
+      const trackers = Object.values(o.projects).flatMap((p) =>
+        Object.entries(p.trackers ?? {}).map(([name, t]) => ({
+          name, kind: t.kind, sharePath: t.sharePath,
+          host: t.kind === "issues" ? "github.com" : t.kind === "linear" ? "linear.app" : (URL.canParse(t.target) ? new URL(t.target).host : ""),
+        })),
+      );
+      await call("trackers", { trackers });
+    },
+    /**
+     * A probe someone wrote on the web. It is kept only with a passkey signature over this
+     * exact plan, checked here, and only for a host in this runner's projects.json.
+     */
+    async setProbe(step: Step) {
+      const plan = probePlan.parse(JSON.parse(step.plan));
+      const p = Object.values(o.projects).find((x) => x.site?.host === plan.host);
+      if (!p?.site) throw Error("No project on this runner checks " + plan.host.slice(0, 253) + ".");
+      const live = { repository: "", domain: plan.host, environment: "production", base: none, target: none };
+      const { approval } = await call("approval", step);
+      const a =
+        approval &&
+        (await approved(me, approval, {
+          user: me.user, space: me.space, job: step.job, step: step.n, action: "set-probe", ...live, plan: await sha256(step.plan),
+        }).catch(() => undefined));
+      if (!a) throw Error("There is no valid approval for this exact probe.");
+      const kept = await stored(plan.host);
+      if (plan.probe) kept[plan.finding] = plan.probe;
+      else delete kept[plan.finding];
+      const names = new Set([...Object.keys(kept), ...Object.keys(p.site.probes)]);
+      if (names.size > mostProbes) throw Error("A site can have " + mostProbes + " probes, from projects.json and the web together.");
+      if (!(await call("authorize", { ...step, live })).ok) throw Error("The server withdrew the approval.");
+      mark(home, "used", await sha256(a.id));
+      mkdirSync(join(home, "site-probes"), { recursive: true, mode: 0o700 });
+      const f = await probeFile(plan.host);
+      writeFileSync(f + ".new", JSON.stringify(kept), { mode: 0o600 });
+      renameSync(f + ".new", f);
+      const shadowed = plan.probe && Object.hasOwn(p.site.probes, plan.finding) ? " projects.json has one for this finding too, and that one is used." : "";
+      return (plan.probe ? "Probe for " : "Probe removed for ") + plan.finding + " on " + plan.host + "." + shadowed;
+    },
+    /** Look for the ticket first, then create it. One copy, whatever broke off before. */
+    async sendTicket(step: Step) {
+      const plan = ticketPlan.parse(JSON.parse(step.plan));
+      const t = trackerOf(plan.tracker),
+        tickets = ticketsTo(plan.tracker),
+        marker = await markerOf(plan);
+      let url = (await tickets.find(marker))?.url;
+      if (!url) {
+        const ticket = { ...plan, ...(t.sharePath ? {} : { path: undefined }) };
+        try {
+          url = (await tickets.create(ticket, marker)).url;
+        } catch (e) {
+          // A clear refusal did not create anything. Anything else may have: look again later.
+          const status = (e as { status?: number }).status;
+          if (status && status >= 400 && status < 500) throw e;
+          throw new Unclear("The ticket may or may not have been made. It is looked for again later, not sent twice.");
+        }
+      }
+      // The ticket exists now. Not being able to say so is not a failure to send it.
+      for (let tries = 1; ; tries++)
+        try {
+          await call("exported", { job: step.job, n: step.n, url });
+          break;
+        } catch {
+          if (tries === 3) throw new Unclear("The ticket was made, but the server did not record it. It is looked for again later.");
+        }
+      return "Sent " + plan.ticket + " to " + plan.tracker + ": " + url;
+    },
     /** Take one step, if there is one. Returns false when there was nothing to do. */
     async once() {
       const { step } = (await call("claim", {})) as { step: Step | null };
@@ -598,6 +757,9 @@ export function supervisor(o: {
       let result: { ok: boolean; output: string };
       try {
         if (step.action === "change-infrastructure" && isInfra(step.plan)) result = { ok: true, output: await change(step) };
+        else if (step.action === "check-site") result = { ok: true, output: await this.checkNow(step) };
+        else if (step.action === "send-ticket") result = { ok: true, output: await this.sendTicket(step) };
+        else if (step.action === "set-probe") result = { ok: true, output: await this.setProbe(step) };
         else if (step.action !== "push" && step.action !== "open-pr") throw Error("This runner does not do that.");
         else result = { ok: true, output: await act(step) };
       } catch (e) {

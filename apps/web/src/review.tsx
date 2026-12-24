@@ -1,12 +1,16 @@
-import { useState } from "react";
+import { describe } from "../../../packages/reports/normalize.ts";
+import { useEffect, useRef, useState } from "react";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
 import type { Draft } from "../../../packages/agent/index.ts";
 import { category, cwes } from "../../../packages/agent/knowledge.ts";
 import { levels, place, plural, type Sync } from "./lib.ts";
 import { Findings, Level } from "./parts.tsx";
+import { useFlipList } from "./motion.ts";
 
 const goals = ["Prioritize release risk", "Inspect conflicting evidence"];
+const severities = ["Critical", "Warning", "Note", "Unrated"];
+const severity = (f: Finding) => levels[f.level] ?? "Unrated";
 
 export function Review({
   state,
@@ -28,9 +32,36 @@ export function Review({
   const q = query.trim().toLowerCase();
   const rows = findings.filter(
     (f) =>
-      (!level || f.level === level) &&
+      (!level || severity(f) === level) &&
       (f.id + f.title + f.rule + f.path).toLowerCase().includes(q),
   );
+  const proposals = useRef<HTMLDivElement>(null);
+  useFlipList(proposals, pending.map((d) => d.id).join());
+  const search = useRef<HTMLInputElement>(null);
+  const table = useRef<HTMLElement>(null);
+  // "/" searches, "j" and "k" walk the findings; Enter opens the focused one.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const at = e.target as HTMLElement;
+      if (
+        e.metaKey || e.ctrlKey || e.altKey ||
+        at.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(at.tagName) ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      if (e.key === "/") {
+        e.preventDefault();
+        search.current?.focus();
+      } else if (e.key === "j" || e.key === "k") {
+        const all = [...(table.current?.querySelectorAll<HTMLElement>(".row") ?? [])];
+        const now = all.indexOf(document.activeElement as HTMLElement);
+        const next = now < 0 ? 0 : now + (e.key === "j" ? 1 : -1);
+        all[Math.max(0, Math.min(all.length - 1, next))]?.focus();
+      }
+    };
+    addEventListener("keydown", key);
+    return () => removeEventListener("keydown", key);
+  }, []);
   const status = (f: Finding) => {
     const d = decided(f.id);
     if (d)
@@ -54,6 +85,12 @@ export function Review({
           {plural(findings.length, "finding")}.
           {state.demo && " This is synthetic sample data."}
         </p>
+        {state.dropped && (
+          <p className="alert">
+            Not imported: {describe(state.dropped)}. They were not looked at,
+            so they are not fixed either.
+          </p>
+        )}
       </div>
 
       <section className="agent" aria-labelledby="agent-title">
@@ -170,16 +207,18 @@ export function Review({
               : "Every proposal is decided"}
           </h2>
           {pending.length ? (
-            pending.map((d) => (
-              <Proposal
-                key={(run.id ?? state.report) + d.id}
-                draft={d}
-                finding={findings.find((f) => f.id === d.id)!}
-                busy={busy}
-                sync={sync}
-                onOpen={onOpen}
-              />
-            ))
+            <div ref={proposals}>
+              {pending.map((d) => (
+                <Proposal
+                  key={(run.id ?? state.report) + d.id}
+                  draft={d}
+                  finding={findings.find((f) => f.id === d.id)!}
+                  busy={busy}
+                  sync={sync}
+                  onOpen={onOpen}
+                />
+              ))}
+            </div>
           ) : (
             <p>
               <a href="#console/tickets">Go to tickets</a> or{" "}
@@ -189,31 +228,27 @@ export function Review({
         </section>
       )}
 
-      <section aria-labelledby="findings-title">
+      <section aria-labelledby="findings-title" ref={table}>
         <div className="section-head">
           <h2 id="findings-title">Findings</h2>
           <div className="filters">
             <input
+              ref={search}
               type="search"
               aria-label="Search findings"
+              aria-keyshortcuts="/"
               placeholder="Search title, rule or path"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
-            <select
-              aria-label="Severity"
-              value={level}
-              onChange={(e) => setLevel(e.target.value)}
-            >
-              <option value="">All severities</option>
-              {["error", "warning", "note"].map((l) => (
-                <option key={l} value={l}>
-                  {levels[l]}
-                </option>
-              ))}
-            </select>
           </div>
         </div>
+        {findings.length > 0 && (
+          <Severity findings={findings} level={level} onLevel={setLevel} />
+        )}
+        <p className="keys">
+          <kbd>/</kbd> search <kbd>j</kbd> <kbd>k</kbd> move <kbd>Enter</kbd> open
+        </p>
         <Findings
           rows={rows}
           onOpen={onOpen}
@@ -226,6 +261,56 @@ export function Review({
         />
       </section>
     </>
+  );
+}
+
+/** How the findings split by severity; each part is also the filter. */
+function Severity({
+  findings,
+  level,
+  onLevel,
+}: {
+  findings: Finding[];
+  level: string;
+  onLevel: (level: string) => void;
+}) {
+  let x = 0;
+  const parts = severities.flatMap((name) => {
+    const count = findings.filter((f) => severity(f) === name).length;
+    if (!count) return [];
+    const width = (count / findings.length) * 100;
+    x += width;
+    return [{ name, count, width, x: x - width }];
+  });
+  const chip = (name: string, value: string, count: number) => (
+    <button
+      key={name}
+      type="button"
+      className={"level level-" + name.toLowerCase()}
+      aria-pressed={level === value}
+      onClick={() => onLevel(level === value ? "" : value)}
+    >
+      {name} <b>{count}</b>
+    </button>
+  );
+  return (
+    <div className="severity">
+      <svg viewBox="0 0 100 4" preserveAspectRatio="none" aria-hidden="true">
+        {parts.map((p) => (
+          <rect
+            key={p.name}
+            className={p.name.toLowerCase() + (level && level !== p.name ? " faded" : "")}
+            x={p.x}
+            width={Math.max(0, p.width - 0.5)}
+            height="4"
+          />
+        ))}
+      </svg>
+      <div role="group" aria-label="Severity">
+        {chip("All", "", findings.length)}
+        {parts.map((p) => chip(p.name, p.name, p.count))}
+      </div>
+    </div>
   );
 }
 
@@ -243,7 +328,7 @@ function Proposal({
   onOpen: (f: Finding) => void;
 }) {
   return (
-    <article className="proposal">
+    <article className="proposal" data-flip-id={draft.id}>
       <div className="proposal-why">
         <Level level={finding.level} />
         <h3>{finding.title}</h3>

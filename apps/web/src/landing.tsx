@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
 import { session } from "../../../packages/agent/tools.ts";
@@ -6,6 +6,7 @@ import { seal, type Entry } from "../../../packages/shared/seal.ts";
 import { place, plural, short, type Ledger } from "./lib.ts";
 import { Level, Wordmark } from "./parts.tsx";
 import { Seal } from "./seal.tsx";
+import { recoil } from "./motion.ts";
 
 const steps = [
   [
@@ -87,16 +88,24 @@ export function Landing({ state, ledger }: { state: View; ledger?: Ledger }) {
 
         {finding && <Privacy state={state} finding={finding} />}
 
+        {/* While the steps pass, each one engraves a band of the workspace seal. CSS only. */}
         <section id="process" className="process">
-          <h2>The agent proposes. A person decides.</h2>
-          <ol>
-            {steps.map(([title, text]) => (
-              <li key={title}>
-                <h3>{title}</h3>
-                <p>{text}</p>
-              </li>
-            ))}
-          </ol>
+          <div className="story">
+            <h2>The agent proposes. A person decides.</h2>
+            {head?.hash && (
+              <div className="story-seal" aria-hidden="true">
+                <Seal large hash={head.hash} />
+              </div>
+            )}
+            <ol>
+              {steps.map(([title, text]) => (
+                <li key={title}>
+                  <h3>{title}</h3>
+                  <p>{text}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
         </section>
 
         <Tamper />
@@ -323,6 +332,14 @@ function Tamper() {
   }, [events]);
   const broken =
     now && original ? now.findIndex((e, i) => e.hash !== original[i].hash) : -1;
+  const chain = useRef<HTMLOListElement>(null);
+  const wasBroken = useRef(-1);
+  useEffect(() => {
+    // Only when seals newly break, not on every letter typed afterwards.
+    if (broken >= 0 && (wasBroken.current < 0 || broken < wasBroken.current))
+      chain.current?.querySelectorAll("li.bad .seal").forEach(recoil);
+    wasBroken.current = broken;
+  }, [broken]);
   return (
     <section id="verify" className="tamper">
       <div className="tamper-head">
@@ -355,7 +372,7 @@ function Tamper() {
           )}
         </p>
       </div>
-      <ol className="links">
+      <ol className="links" ref={chain}>
         {events.map((event, i) => {
           const bad = broken >= 0 && i >= broken;
           const hash = now?.[i].hash;

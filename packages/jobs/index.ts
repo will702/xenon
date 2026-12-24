@@ -19,11 +19,17 @@ export const most = { jobs: 3, tries: 3 };
 const open = "('queued','running','unknown')";
 const held = "job=? AND n=? AND holder=? AND status='running' AND lease>?";
 const privileged = (action: string) => gate(action) !== "auto";
-/** Returns the job's ID, or undefined when the workspace already has enough open jobs. */
+/** Site checks and ticket sends are bounded otherwise (one per site; one per ticket and
+ * tracker). They do not count towards `most.jobs`, so they never hold up a pull request. */
+const counted = "kind NOT IN ('check-site','send-ticket')";
+/**
+ * Returns the job's ID, or undefined when the workspace already has enough open jobs,
+ * or, with `alone`, already has an open job of this kind with the same first plan.
+ */
 export async function create(
   db: D1Database,
   space: string,
-  job: Scope & { kind: string; steps: Plan[]; ms: number; runner?: string },
+  job: Scope & { kind: string; steps: Plan[]; ms: number; runner?: string; alone?: boolean },
   now = Date.now(),
 ) {
   // Throws for an action the policy does not know.
@@ -33,9 +39,15 @@ export async function create(
     db
       .prepare(
         `INSERT INTO jobs(id,space,kind,repository,domain,environment,status,created,deadline,runner)
-         SELECT ?,?,?,?,?,?,'queued',?,?,? WHERE (SELECT count(*) FROM jobs WHERE space=? AND status IN ${open})<?`,
+         SELECT ?,?,?,?,?,?,'queued',?,?,? WHERE (? OR (SELECT count(*) FROM jobs WHERE space=? AND status IN ${open} AND ${counted})<?)
+          AND (? OR NOT EXISTS(SELECT 1 FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0
+            WHERE j.space=? AND j.kind=? AND j.status IN ${open} AND s.plan=?))`,
       )
-      .bind(id, space, job.kind, job.repository, job.domain, job.environment, now, now + job.ms, job.runner ?? null, space, most.jobs),
+      .bind(
+        id, space, job.kind, job.repository, job.domain, job.environment, now, now + job.ms, job.runner ?? null,
+        job.kind === "check-site" || job.kind === "send-ticket" ? 1 : 0, space, most.jobs,
+        job.alone ? 0 : 1, space, job.kind, job.steps[0]?.plan ?? "",
+      ),
     ...(await Promise.all(
       job.steps.map(async (s, n) =>
         db

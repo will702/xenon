@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as plain, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as secure } from "node:https";
 import type { AddressInfo } from "node:net";
@@ -11,9 +11,11 @@ export type Page = { status?: number; headers?: Record<string, string | string[]
 /** A site on this machine that believes it is shop.example.com. */
 export async function site(pages: { [path: string]: Page | ((req: IncomingMessage) => Page) }, tls: object = {}) {
   const dir = mkdtempSync(join(tmpdir(), "xenon-cert-"));
+  // A file, not /dev/stdin: on Linux Node passes stdin as a socket, which openssl cannot open.
+  writeFileSync(join(dir, "cnf"), `[req]\ndistinguished_name=d\n[d]\n[v]\nsubjectAltName=DNS:${host}\nbasicConstraints=critical,CA:TRUE\n`);
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "90", "-subj", "/CN=" + host,
-    "-keyout", join(dir, "key"), "-out", join(dir, "cert"), "-extensions", "v", "-config", "/dev/stdin"],
-    { input: `[req]\ndistinguished_name=d\n[d]\n[v]\nsubjectAltName=DNS:${host}\nbasicConstraints=critical,CA:TRUE\n`, stdio: ["pipe", "ignore", "ignore"] });
+    "-keyout", join(dir, "key"), "-out", join(dir, "cert"), "-extensions", "v", "-config", join(dir, "cnf")],
+    { stdio: "ignore" });
   const key = readFileSync(join(dir, "key")), cert = readFileSync(join(dir, "cert"), "utf8");
   rmSync(dir, { recursive: true });
   const seen: { method: string; url: string; host?: string; at: number }[] = [];

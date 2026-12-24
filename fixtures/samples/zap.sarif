@@ -1,0 +1,70 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oasis-tcs/sarif-spec/master/Schemata/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "results": [
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "https://shop.example.com/search?q=a" },
+                "region": { "startLine": 1, "snippet": { "text": "<script>alert(1)</script>" } }
+              },
+              "properties": { "attack": "<script>alert(1)</script>" }
+            }
+          ],
+          "message": { "text": "Cross Site Scripting (Reflected)" },
+          "ruleId": "40012",
+          "webRequest": {
+            "protocol": "HTTP", "version": "1.1", "target": "https://shop.example.com/search?q=a", "method": "GET",
+            "headers": { "Host": "shop.example.com", "Cookie": "session=zap-synthetic-cookie-value-1234567890" },
+            "body": {}
+          },
+          "webResponse": {
+            "statusCode": 200, "reasonPhrase": "OK", "protocol": "HTTP", "version": "1.1",
+            "headers": { "Set-Cookie": "session=zap-synthetic-cookie-value-1234567890" },
+            "body": { "text": "<html>...</html>" }, "noResponseReceived": false
+          }
+        },
+        {
+          "level": "warning",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "https://shop.example.com/search?q=b" },
+                "region": { "startLine": 1, "snippet": { "text": "<script>alert(1)</script>" } }
+              }
+            }
+          ],
+          "message": { "text": "Cross Site Scripting (Reflected)" },
+          "ruleId": "40012"
+        },
+        {
+          "level": "note",
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "https://shop.example.com/" },
+                "region": { "startLine": 1, "snippet": { "text": "" } }
+              }
+            }
+          ],
+          "message": { "text": "Content Security Policy (CSP) Header Not Set" },
+          "ruleId": "10038"
+        }
+      ],
+      "tool": {
+        "driver": {
+          "name": "ZAP",
+          "rules": [
+            { "id": "40012", "defaultConfiguration": { "level": "error" }, "shortDescription": { "text": "Cross Site Scripting (Reflected)" } },
+            { "id": "10038", "defaultConfiguration": { "level": "warning" }, "shortDescription": { "text": "Content Security Policy (CSP) Header Not Set" } }
+          ],
+          "version": "2.16.0"
+        }
+      }
+    }
+  ]
+}

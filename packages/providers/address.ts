@@ -91,6 +91,18 @@ async function resolve(host: string): Promise<string[]> {
   );
   return found.flat();
 }
+/** TXT records of a name, through DNS over HTTPS. Each record as its strings. */
+export async function txt(name: string): Promise<string[][]> {
+  const res = await fetch("https://cloudflare-dns.com/dns-query?type=TXT&name=" + encodeURIComponent(name), {
+    headers: { accept: "application/dns-json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new ProviderError("address");
+  const { Answer = [] } = (await res.json()) as { Answer?: { type: number; data: string }[] };
+  // "a" "b" for a record split into strings; quotes inside are escaped.
+  return Answer.filter((a) => a.type === 16).map((a) => [...a.data.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\(.)/g, "$1")));
+}
 /** For Workers, where an address cannot be pinned: check DNS just before the request.
  * The request resolves the name again, so a hostile DNS server could still switch. */
 export const checkedFetch: Fetch = async (url, init) => {

@@ -1,14 +1,16 @@
 import { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
-import { allowed } from "../../packages/policy/index.ts";
+import { allowed, gate } from "../../packages/policy/index.ts";
 import { authorize, claim, create, finish, prepare, renew, settle, sweep, type Step } from "../../packages/jobs/index.ts";
 import { clean, redactCode } from "../../packages/reports/index.ts";
 import { sha256 } from "../../packages/shared/seal.ts";
 import { site, type Space } from "./account.ts";
-import { isHost } from "../../packages/providers/address.ts";
-import { infraOn, jobsOn, sitesOn } from "./jobs.ts";
+import { isHost, txt } from "../../packages/providers/address.ts";
+import { probe } from "../../packages/runner/probe.ts";
+import { infraOn, jobsOn, sitesOn, trackerHost, type Tracker } from "./jobs.ts";
 import { change } from "./space.ts";
+import { deliver, raise, soon, type Raised } from "./events.ts";
 import type { Env } from "./index.ts";
 /** Longer than a push may take. After it, the step becomes unknown. */
 const lease = 10 * 60000;
@@ -35,6 +37,7 @@ const fixed = z.object({
   model: z.string().min(1).max(200),
   state: z.enum(["test-verified", "patched", "false-positive", "stopped"]),
   cause: prose, summary: prose, risk: prose, reasons: prose, stopped: prose,
+  probe: probe.optional(),
   /** What each check was, how it went, on which files, and a hash of its full output. */
   proofs: z.array(z.object({ check: z.string().max(60), ok: z.boolean(), tree: commit, hash: z.string().length(64) })).max(20),
 });
@@ -121,30 +124,52 @@ runner.post("/:step", async (c) => {
     }, now);
     if (!job) throw refuse("This workspace has too many open jobs.", 409);
     await prepare(db, { job, n: 0, space: me.space }, p);
+    if (gate(p.action) !== "auto") {
+      const waiting = raise(c.env, db, me.space, [{ type: "approval.waiting", job, action: p.action }], { sql: "EXISTS(SELECT 1 FROM jobs WHERE id=?)", binds: [job] });
+      if (waiting.length) {
+        await db.batch(waiting);
+        soon(c, deliver(c.env, { space: me.space }));
+      }
+    }
     return c.json({ job });
+  }
+  if (step === "trackers") {
+    const { trackers } = z.object({
+      trackers: z.array(z.object({
+        name: z.string().regex(/^[\w.-]{1,40}$/), kind: z.enum(["issues", "jira", "linear"]),
+        host: z.string().max(253), sharePath: z.boolean(),
+      })).max(20),
+    }).parse(body);
+    await db.prepare("UPDATE runners SET trackers=? WHERE id=?").bind(JSON.stringify(trackers), me.id).run();
+    return c.json({ ok: true });
   }
   if (step === "claim") return c.json({ step: (await claim(db, me.space, me.id, lease, now)) ?? null });
   if (step === "unknown") {
     await sweep(db, me.space, now);
     const { results } = await db
       .prepare(
-        "SELECT s.job,s.n,s.action,s.plan,s.base,s.target,j.repository FROM steps s JOIN jobs j ON j.id=s.job WHERE s.space=? AND s.status='unknown' AND " + mine,
+        "SELECT s.job,s.n,s.action,s.plan,s.base,s.target,j.repository,j.created FROM steps s JOIN jobs j ON j.id=s.job WHERE s.space=? AND s.status='unknown' AND " + mine,
       )
       .bind(me.space, me.id)
       .all();
     return c.json({ steps: results });
   }
-  const log = async (event: string, evidence: string, then: D1PreparedStatement[], known?: () => Promise<unknown>) => {
+  const log = async (event: string, evidence: string, then: D1PreparedStatement[], known?: () => Promise<unknown>, raised: Raised[] = []) => {
     // Other writers may be quicker. The runner only adds facts, so trying again is safe.
     for (let i = 0; i < 5; i++) {
       const row = (await db.prepare("SELECT * FROM spaces WHERE id=?").bind(me.space).first<Space>())!;
       // Asked after reading the version, so two runs cannot both add the same fact.
       if (known && (await known())) return;
+      const changed = await change(db, row, { json: row.data, event, actor: "runner", evidence });
       const [done] = await db.batch([
-        await change(db, row, { json: row.data, event, actor: "runner", evidence }),
+        changed,
         ...then,
+        ...raise(c.env, db, me.space, raised, { sql: "EXISTS(SELECT 1 FROM spaces WHERE id=? AND head=?)", binds: [me.space, changed.head] }),
       ]);
-      if (done.meta.changes) return;
+      if (done.meta.changes) {
+        if (raised.length) soon(c, deliver(c.env, { space: me.space }));
+        return;
+      }
     }
     throw refuse("This workspace is busy. Try again.", 409);
   };
@@ -175,12 +200,14 @@ runner.post("/:step", async (c) => {
       [
         db
           .prepare(
-            "INSERT INTO fixes(id,space,runner,finding,repository,branch,base,target,model,cause,summary,risk,reasons,stopped,created) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?" + marked,
+            "INSERT INTO fixes(id,space,runner,finding,repository,branch,base,target,model,cause,summary,risk,reasons,stopped,probe,created) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?" + marked,
           )
-          .bind(id, me.space, me.id, f.finding, f.repository, f.branch ?? null, f.base, f.commit ?? null, f.model, f.cause ?? null, f.summary ?? null, f.risk ?? null, f.reasons ?? null, f.stopped ?? null, now, me.space, hash),
+          .bind(id, me.space, me.id, f.finding, f.repository, f.branch ?? null, f.base, f.commit ?? null, f.model, f.cause ?? null, f.summary ?? null, f.risk ?? null, f.reasons ?? null, f.stopped ?? null, f.probe ? JSON.stringify(f.probe) : null, now, me.space, hash),
         ...(done ? [prove(id, "patched", f.commit!, evidence, hash)] : []),
         ...(f.state === "test-verified" ? [prove(id, "test-verified", f.commit!, evidence, hash)] : []),
       ],
+      undefined,
+      [{ type: "fix.state", finding: f.finding, state: f.state }],
     );
     return c.json({ fix: id });
   }
@@ -199,7 +226,9 @@ runner.post("/:step", async (c) => {
     if ((r.state === "deployed" || r.state === "production-verified") && !(await checkable(r.host ?? "")))
       throw refuse("That site is not proven, or its checks are off.", 403);
     const hash = await sha256(JSON.stringify([r.fix, r.state, r.commit, r.evidence]));
-    await log(`Fix ${r.state} · ${clean(known.finding)} · commit ${r.commit}`, hash, [prove(r.fix, r.state, r.commit, r.evidence, hash)], again);
+    await log(`Fix ${r.state} · ${clean(known.finding)} · commit ${r.commit}`, hash, [prove(r.fix, r.state, r.commit, r.evidence, hash)], again, [
+      { type: "fix.state", finding: known.finding, state: r.state },
+    ]);
     return c.json({ ok: true });
   }
   if (step === "landed") {
@@ -214,10 +243,22 @@ runner.post("/:step", async (c) => {
     return c.json({ fixes: results });
   }
   if (step === "site") {
-    const { host } = hosted.parse(body);
+    const { host, progress } = hosted.extend({ progress: report.shape.results.nullable().optional() }).parse(body);
     const site = sitesOn(c.env)
       ? await db.prepare("SELECT token,enabled,checked FROM sites WHERE space=? AND host=?").bind(me.space, host).first()
       : null;
+    // A runner asks only about the sites in its projects.json, so this is the
+    // runner that a check started from the web should go to.
+    if (site)
+      await db.prepare("UPDATE sites SET runner=? WHERE space=? AND host=? AND runner IS NOT ?").bind(me.id, me.space, host, me.id).run();
+    // Results so far, only while the proof holds. They prove nothing: no proof, no log entry.
+    if (site && progress === null)
+      await db.prepare("UPDATE sites SET progress=NULL WHERE space=? AND host=?").bind(me.space, host).run();
+    else if (site && progress && (await checkable(host)))
+      await db
+        .prepare("UPDATE sites SET progress=? WHERE space=? AND host=? AND enabled=1")
+        .bind(JSON.stringify({ at: now, results: progress }), me.space, host)
+        .run();
     return c.json({ site });
   }
   if (step === "site-proof") {
@@ -227,6 +268,13 @@ runner.post("/:step", async (c) => {
       .bind(me.space, host)
       .first<{ verified: number | null; token: string }>();
     if (!site || !sitesOn(c.env)) throw refuse("That site is not open for checks.", 403);
+    // A DNS proof is checked here too: the server does not take the runner's word for it.
+    // A file proof stays with the runner, since the server never opens addresses people type.
+    if (how === "DNS") {
+      const records = await (c.env.TXT ?? txt)("_xenon." + host).catch(() => [] as string[][]);
+      if (!records.some((r) => r.join("") === "xenon-site=" + site.token))
+        throw refuse("The TXT record at _xenon." + host + " does not show this site's token.", 403);
+    }
     const save = db
       .prepare("UPDATE sites SET verified=?,how=? WHERE space=? AND host=? AND token=?")
       .bind(how && now, how, me.space, host, site.token);
@@ -240,10 +288,16 @@ runner.post("/:step", async (c) => {
     if (!(await checkable(r.host))) throw refuse("That site is not proven, or its checks are off.", 403);
     const results = JSON.stringify(r.results),
       wrong = r.results.filter((x) => x.ok === false).length;
+    // Only problems that the last report did not have, so a daily check does not repeat itself.
+    const before = await db.prepare("SELECT results FROM sites WHERE space=? AND host=?").bind(me.space, r.host).first<{ results: string | null }>();
+    const had = new Set((JSON.parse(before?.results ?? "[]") as { check: string; ok: boolean | null }[]).filter((x) => x.ok === false).map((x) => x.check));
+    const fresh = r.results.filter((x) => x.ok === false && !had.has(x.check)).slice(0, 10);
     await log(
       ["Site checked", r.host, r.live ? "commit " + r.live : "commit unknown", wrong + (wrong === 1 ? " problem" : " problems")].join(" · "),
       await sha256(JSON.stringify([r.host, now, r.live ?? null, results])),
-      [db.prepare("UPDATE sites SET checked=?,live=?,results=? WHERE space=? AND host=?").bind(now, r.live ?? null, results, me.space, r.host)],
+      [db.prepare("UPDATE sites SET checked=?,live=?,results=?,progress=NULL WHERE space=? AND host=?").bind(now, r.live ?? null, results, me.space, r.host)],
+      undefined,
+      fresh.map((x) => ({ type: "site.problem" as const, host: r.host, check: x.check })),
     );
     return c.json({ ok: true });
   }
@@ -258,13 +312,26 @@ runner.post("/:step", async (c) => {
     return c.json({ fixes: results });
   }
   const { job, n } = at.parse(body);
+  /** Where a sent ticket landed, if it is a URL of its kind of tracker. */
+  const exported = async (j: string, n: number, url: string) => {
+    const step = await db.prepare("SELECT plan FROM steps WHERE job=? AND n=? AND space=? AND action='send-ticket'").bind(j, n, me.space).first<{ plan: string }>();
+    const plan = step && (JSON.parse(step.plan) as { tracker: string; ticket: string });
+    const known = await db.prepare("SELECT trackers FROM runners WHERE id=?").bind(me.id).first<{ trackers: string | null }>();
+    const kind = (JSON.parse(known?.trackers ?? "[]") as Tracker[]).find((t) => t.name === plan?.tracker)?.kind;
+    if (!plan || !kind || !trackerHost(kind, url)) throw refuse("That is not an address of this tracker.");
+    await db
+      .prepare("INSERT OR IGNORE INTO exports(space,ticket,tracker,url,job,created) VALUES(?,?,?,?,?,?)")
+      .bind(me.space, plan.ticket, plan.tracker, url, j, now)
+      .run();
+  };
   if (step === "settle") {
-    const input = z.object({ happened: z.boolean(), evidence: z.string().max(2000) }).parse(body);
+    const input = z.object({ happened: z.boolean(), evidence: z.string().max(2000), url: z.string().url().max(500).optional() }).parse(body);
     const own = await db
       .prepare("SELECT 1 FROM jobs j WHERE j.id=? AND j.space=? AND " + mine)
       .bind(job, me.space, me.id)
       .first();
     if (!own) throw refuse("Another runner asked for that job.", 403);
+    if (input.happened && input.url) await exported(job, n, input.url);
     return c.json({ ok: await settle(db, { job, n, space: me.space }, input.happened, input.evidence) });
   }
   const held = await db
@@ -287,6 +354,11 @@ runner.post("/:step", async (c) => {
   }
   if (step === "authorize")
     return c.json({ ok: await authorize(db, held, me.id, z.object({ live }).parse(body).live, now) });
+  if (step === "exported") {
+    if (held.action !== "send-ticket") throw refuse("That step sends no ticket.");
+    await exported(job, n, z.object({ url: z.string().url().max(500) }).parse(body).url);
+    return c.json({ ok: true });
+  }
   if (step === "finish") {
     const input = z.object({ ok: z.boolean(), output: z.string().max(20000) }).parse(body);
     return c.json({ ok: await finish(db, held, me.id, input, now) });

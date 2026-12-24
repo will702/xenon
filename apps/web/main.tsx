@@ -24,6 +24,7 @@ import { LedgerPage } from "./src/ledger.tsx";
 import { Connect } from "./src/connect.tsx";
 import { Chat } from "./src/chat.tsx";
 import { Sheet, type Open } from "./src/sheet.tsx";
+import { useEntrance } from "./src/motion.ts";
 import "./style.css";
 
 const names: Record<Page, string> = {
@@ -49,6 +50,8 @@ function App() {
   const [chat, setChat] = useState(false);
   const [secret, setSecret] = useState("");
   const version = useRef<number>(undefined);
+  const content = useRef<HTMLElement>(null);
+  useEntrance(content, state && page);
 
   useEffect(() => {
     const change = () => {
@@ -129,7 +132,10 @@ function App() {
   const tickets = state.tickets.filter((t) => !t.done).length;
   const counts: Partial<Record<Page, number>> = { review: pending, tickets };
   return (
-    <div className={"console" + (chat ? " with-chat" : "")}>
+    <div
+      className={"console" + (chat ? " with-chat" : "")}
+      data-busy={busy ? true : undefined}
+    >
       <a className="skip" href="#main" onClick={(e) => {
         e.preventDefault();
         document.getElementById("main")?.focus();
@@ -176,7 +182,7 @@ function App() {
           </button>
         </div>
       </header>
-      <main id="main" tabIndex={-1} key={page}>
+      <main id="main" tabIndex={-1} key={page} ref={content}>
         {error && !open && (
           <div className="alert" role="alert">
             <p>{error}</p>

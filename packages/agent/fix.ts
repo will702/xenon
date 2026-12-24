@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { probe } from "../runner/probe.ts";
 import type { Tool } from "../providers/types.ts";
 import type { Finding } from "../reports/index.ts";
 import { scanners, type Scanner } from "../reports/scans.ts";
@@ -22,6 +23,8 @@ export type Fix = {
   cause?: string;
   summary?: string;
   risk?: string;
+  /** A suggested probe, a draft until a person signs it. */
+  probe?: z.infer<typeof probe>;
   /** For a false positive: what a person has to judge. */
   reasons?: string;
   /** The same words without any code in them, for the server. */
@@ -34,7 +37,11 @@ export type Fix = {
 export const fixLimits = { requests: 60, calls: 150, tokens: 2_000_000, cost: 3, output: 16_000 };
 const tries = 3;
 const words = (max: number) => z.string().trim().min(1).max(max);
-const submission = z.strictObject({ cause: words(1500), summary: words(1500), risk: words(1500) });
+const submission = z.strictObject({
+  cause: words(1500), summary: words(1500), risk: words(1500),
+  /** A page that shows the problem on the live site, for a person to sign. Only a draft. */
+  probe: probe.optional(),
+});
 const denial = z.strictObject({ reasons: words(3000) });
 const field = (description: string) => ({ type: "string", description });
 const own: Tool[] = [
@@ -48,6 +55,13 @@ const own: Tool[] = [
         cause: field("What was wrong, citing files and lines you read."),
         summary: field("What you changed and why it removes the cause."),
         risk: field("What could break, and what remains unproven."),
+        probe: {
+          type: "object",
+          description:
+            "Optional. A GET request on the production site that shows this problem now and will not once the fix is live: a path, and the status, or text that must be there or gone. It is a draft for a person to approve; it must not change any data.",
+          properties: { path: field("Starts with /."), status: { type: "integer" }, present: field("Text the fixed page shows."), absent: field("Text that only the broken page shows.") },
+          required: ["path"],
+        },
       },
       required: ["cause", "summary", "risk"],
     },
