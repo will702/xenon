@@ -725,6 +725,34 @@ footer a {
   min-height: 0;
   margin-top: 0.3rem;
 }
+.engine-form fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.engine-form legend {
+  margin-bottom: 0.5rem;
+}
+.engine-form fieldset .check {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+.engine-form fieldset .check input {
+  width: auto;
+  min-height: 0;
+  margin: 0;
+}
+.steps {
+  margin: 0.5rem 0 1rem;
+  padding-left: 1.5rem;
+  list-style: decimal;
+}
+.steps li {
+  margin: 0.25rem 0;
+}
 .engine-form .wide-field {
   grid-column: 1 / -1;
 }

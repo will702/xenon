@@ -38,8 +38,8 @@ export function Hooks({ state }: { state: View }) {
     }
   };
   return (
-    <>
-      <h3>Webhooks</h3>
+    <section aria-labelledby="hooks-title">
+      <h3 id="hooks-title">Messages: Slack, Discord, webhooks</h3>
       <p>
         Xenon tells Slack, Discord or your own address when something
         happens. Messages only invite people to open Xenon: deciding still
@@ -82,7 +82,7 @@ export function Hooks({ state }: { state: View }) {
       )}
       {note && <p className="hint" role="status">{note}</p>}
       <form
-        className="stack"
+        className="engine-form"
         onSubmit={(e) => {
           e.preventDefault();
           const form = new FormData(e.currentTarget);
@@ -104,11 +104,11 @@ export function Hooks({ state }: { state: View }) {
             {Object.entries(kinds).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
         </label>
-        <label>
+        <label className="wide-field">
           Webhook address
           <input name="url" type="url" required autoComplete="off" placeholder="https://hooks.slack.com/services/…" />
         </label>
-        <fieldset>
+        <fieldset className="wide-field">
           <legend>Send when</legend>
           {list.events.map((e) => (
             <label key={e} className="check">
@@ -118,6 +118,6 @@ export function Hooks({ state }: { state: View }) {
         </fieldset>
         <button type="submit" className="button primary" disabled={busy}>Add webhook</button>
       </form>
-    </>
+    </section>
   );
 }

@@ -23,7 +23,7 @@ const code = new Map([
 const fixing = [...code.keys()].filter((t) => t !== "git_commit");
 const rules: Record<Actor, ReadonlySet<string>> = {
   owner: new Set([...own, "register"]),
-  account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress", "hooks", "hook-add", "hook-test", "hook-switch", "hook-drop", "send-ticket", "set-probe"]),
+  account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress", "hooks", "hook-add", "hook-test", "hook-switch", "hook-drop", "send-ticket", "set-probe", "integrations", "integration-add", "integration-test", "integration-drop", "integration-pull", "integration-send", "integration-recheck"]),
   client: new Set(work),
   // Site results are context for triage, never proof about a finding in code.
   "agent:triage": new Set([...read, "site_results", "propose", "defer", "finish"]),

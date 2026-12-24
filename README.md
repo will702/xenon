@@ -229,7 +229,7 @@ DOMAIN=xenon.contoh.id docker compose --profile https up -d --build
 | `RATE_LIMIT`, `RATE_PERIOD` | `30`, `60` | Batas POST per IP per periode (detik) |
 | `RUNNER_RATE_LIMIT` | `300` | Batas terpisah untuk `/api/runner/*`, karena runner menghubungi server setiap beberapa detik dari IP yang biasanya sama dengan peramban pemiliknya. Di Cloudflare: binding `RUNNER_LIMIT` |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | kosong | Satu kunci Gemini untuk seluruh server |
-| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`), `tickets` mengirim tiket yang disetujui ke pelacak lewat runner (perlu `jobs`) |
+| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`), `tickets` mengirim tiket yang disetujui ke pelacak lewat runner (perlu `jobs`), `integrations` menghubungkan pelacak dan sumber temuan langsung di web, dengan token disimpan tersegel di server (perlu `accounts` dan `XENON_SECRET`) |
 | `XENON_SECRET` | kosong | Mengenkripsi kunci pengguna di kuki, minimal 32 karakter. Tanpa ini `providers` tetap mati. Menggantinya membuat kunci tersimpan tidak bisa dibuka lagi |
 | `XENON_ORIGIN` | kosong, atau `https://DOMAIN` | Alamat persis situs, wajib untuk `accounts` dan semua fitur di atasnya. Bila kosong dan `DOMAIN` diisi, server memakai `https://DOMAIN`. Server memberi peringatan saat mulai bila `accounts` aktif tanpa alamat ini. Di komputer sendiri pakai `http://localhost:8787`, bukan `127.0.0.1` |
 
@@ -387,6 +387,10 @@ XENON_GITLAB_READ_TOKEN=… node apps/cli/main.ts pull gitlab https://gitlab.exa
 ```
 
 Artefak boleh berupa SARIF atau laporan keamanan GitLab (`gl-*-report.json`). Dari laporan GitLab hanya kolom yang dikenal yang dibaca; potongan kode berisi rahasia dari secret detection tidak pernah disentuh.
+
+### Integrasi di web
+
+Dengan `XENON_FEATURES=accounts,integrations` dan `XENON_SECRET`, bagian **Integrations** di **Connect** menghubungkan GitHub Issues, Jira Cloud dan Linear untuk tiket, serta GitHub dan GitLab untuk temuan, tanpa runner. Token disimpan tersegel di server, hanya dipakai untuk yang Anda mulai dari web, dan tidak pernah ditampilkan lagi; beri setiap token akses sesempit mungkin. Di **Tickets**, pilih pelacaknya lalu **Send to tracker**. Bila jawaban pelacak hilang di tengah jalan, tiket berstatus belum dikonfirmasi sampai Anda menekan **Check again**, sehingga tidak pernah dibuat dua kali. **Pull as follow-up** dan **Pull as new report** menarik temuan lalu mengimpornya seperti berkas biasa. Ini mengubah prinsip awal bahwa server tidak memegang akses ke pelacak; pelacak lewat runner di bawah tetap tersedia.
 
 ### Mengirim tiket ke pelacak
 

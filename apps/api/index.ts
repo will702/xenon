@@ -21,6 +21,7 @@ import { account, actor, guestCookie, locate, site, type Space } from "./account
 import { jobs, sitesOn, startCheck } from "./jobs.ts";
 import { runner } from "./runner.ts";
 import { hooks } from "./hooks.ts";
+import { integrations } from "./integrations.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
 import { change, createSpace, erase, leased, sample } from "./space.ts";
 import { checkpoint, latest, publishes, type Publishing } from "./checkpoint.ts";
@@ -145,6 +146,7 @@ app.route("/api/account", account);
 app.route("/api/jobs", jobs);
 app.route("/api/runner", runner);
 app.route("/api/hooks", hooks);
+app.route("/api/integrations", integrations);
 app.all("/api/:action", async (c) => {
   const action = c.req.param("action"),
     auth = c.req.header("authorization");

@@ -208,6 +208,15 @@ export function Runners({ state, busy: working, sync }: { state: View; busy: boo
             one a second, only to that host. First it checks that the site is
             yours, every time. It never tries to break in.
           </p>
+          <ol className="steps" aria-label="Live probing">
+            <li>Add the site below.</li>
+            <li>Show that it is yours: a TXT record or a file, shown once it is added.</li>
+            <li>
+              Pair a runner above, list the host under a project&apos;s <code>site</code> in{" "}
+              <code>projects.json</code> on that machine, and run <code>xenon runner start</code>.
+            </li>
+            <li>Press Probe now. Results appear one by one while it checks.</li>
+          </ol>
           {info.sites.map((s) => {
             const wrong = s.results.filter((r) => r.ok === false).length;
             // Jobs come newest first: the latest check started here, open or not.

@@ -111,22 +111,26 @@ export function Tickets({
   );
 }
 
-type Tracker = { name: string; kind: string; host: string };
+/** `web` is the ID of a tracker connected in the web; without it, a runner sends. */
+type Tracker = { name: string; kind: string; host: string; label?: string; web?: string };
 type Sent = { ticket: string; tracker: string; url: string };
 type Info = { trackers: Tracker[]; exports: Sent[]; reload: () => void };
 /** Trackers come from the runners' projects.json; sending happens there, not here. */
 function useTrackers(state: View): Info | undefined {
   const [info, setInfo] = useState<Omit<Info, "reload">>();
-  const load = () =>
-    request("jobs").then(
-      (v) => {
-        const j = v as unknown as { exports?: Sent[]; runners: { trackers: string | null }[] };
-        if (!j.exports) return setInfo(undefined);
-        const trackers = j.runners.flatMap((r) => (r.trackers ? (JSON.parse(r.trackers) as Tracker[]) : []));
-        setInfo({ trackers: trackers.filter((t, i) => trackers.findIndex((x) => x.name === t.name) === i), exports: j.exports });
-      },
-      () => setInfo(undefined),
-    );
+  // Trackers from runners (projects.json) and those connected in the web, together.
+  const load = async () => {
+    const [jobs, web] = await Promise.allSettled([request("jobs"), request("integrations")]);
+    const j = jobs.status === "fulfilled" ? (jobs.value as unknown as { exports?: Sent[]; runners: { trackers: string | null }[] }) : undefined;
+    const w = web.status === "fulfilled" ? (web.value as unknown as { integrations: { id: string; kind: string; name: string; target: string }[]; sent: Sent[] }) : undefined;
+    const fromRunners = j?.exports ? j.runners.flatMap((r) => (r.trackers ? (JSON.parse(r.trackers) as Tracker[]) : [])) : [];
+    const fromWeb: Tracker[] = (w?.integrations ?? [])
+      .filter((i) => ["issues", "jira", "linear"].includes(i.kind))
+      .map((i) => ({ name: "web:" + i.name, label: i.name, kind: i.kind, host: i.kind === "issues" ? "github.com" : i.kind === "linear" ? "linear.app" : new URL(i.target).host, web: i.id }));
+    const trackers = [...fromWeb, ...fromRunners.filter((t, i) => fromRunners.findIndex((x) => x.name === t.name) === i)];
+    if (!j?.exports && !w) return setInfo(undefined);
+    setInfo({ trackers, exports: [...(j?.exports ?? []), ...(w?.sent ?? [])] });
+  };
   useEffect(() => {
     if (state.accounts) void load();
   }, [state.accounts, state.version]);
@@ -150,10 +154,27 @@ function Send({ ticket, info }: { ticket: string; info: Info }) {
   return (
     <div className="hint">
       {sent.map((e) => {
-        const kind = info.trackers.find((t) => t.name === e.tracker)?.kind;
+        const t = info.trackers.find((x) => x.name === e.tracker);
+        const label = t?.label ?? e.tracker.replace(/^web:/, "");
+        if (e.url === "pending")
+          return (
+            <p key={e.tracker}>
+              In {label}: not confirmed yet.{" "}
+              {t?.web && (
+                <button type="button" className="text-button" disabled={busy} onClick={() => {
+                  setBusy(true);
+                  request("integrations/recheck", { id: t.web, ticket })
+                    .then((r) => setNote((r as { url?: string; note?: string }).url ? "It is there." : ((r as { note?: string }).note ?? "")), (x) => setNote((x as Error).message))
+                    .finally(() => (setBusy(false), info.reload()));
+                }}>
+                  Check again
+                </button>
+              )}
+            </p>
+          );
         return (
           <p key={e.tracker}>
-            In {e.tracker}: {safe(kind, e.url) ? <a href={e.url} rel="noreferrer noopener" target="_blank">{e.url}</a> : <code>{e.url}</code>}
+            In {label}: {safe(t?.kind, e.url) ? <a href={e.url} rel="noreferrer noopener" target="_blank">{e.url}</a> : <code>{e.url}</code>}
           </p>
         );
       })}
@@ -163,14 +184,20 @@ function Send({ ticket, info }: { ticket: string; info: Info }) {
           onSubmit={(ev) => {
             ev.preventDefault();
             const tracker = String(new FormData(ev.currentTarget).get("tracker"));
+            const t = info.trackers.find((x) => x.name === tracker);
             setBusy(true);
-            request("jobs/send-ticket", { ticket, tracker })
-              .then(() => setNote("Queued. The runner sends it within seconds."), (e) => setNote((e as Error).message))
+            (t?.web
+              ? request("integrations/send", { id: t.web, ticket }).then((r) => {
+                  const x = r as { url?: string; pending?: boolean; error?: string };
+                  setNote(x.url ? "Sent." : x.error ?? "Someone is sending it right now.");
+                })
+              : request("jobs/send-ticket", { ticket, tracker }).then(() => setNote("Queued. The runner sends it within seconds.")))
+              .catch((e) => setNote((e as Error).message))
               .finally(() => (setBusy(false), info.reload()));
           }}
         >
           <select name="tracker" aria-label={"Tracker for " + ticket}>
-            {left.map((t) => <option key={t.name} value={t.name}>{t.name} ({t.host})</option>)}
+            {left.map((t) => <option key={t.name} value={t.name}>{t.label ?? t.name} ({t.host}{t.web ? "" : ", through the runner"})</option>)}
           </select>
           <button type="submit" className="button quiet" disabled={busy}>Send to tracker</button>
         </form>
