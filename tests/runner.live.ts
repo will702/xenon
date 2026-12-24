@@ -43,7 +43,7 @@ const start = (file: string, args: string[], extra: object = {}) => {
   for (const s of [child.stdout, child.stderr]) s.on("data", (b) => (out.text += b));
   return { child, out };
 };
-const server = start("apps/server/main.ts", [], { PORT: "8823", DATA_DIR: join(top, "data"), RATE_LIMIT: "500", XENON_FEATURES: "accounts,jobs,sites,infra", XENON_ORIGIN: url });
+const server = start("apps/server/main.ts", [], { PORT: "8823", DATA_DIR: join(top, "data"), RATE_LIMIT: "500", XENON_FEATURES: "accounts,jobs,sites,infra,webhooks", XENON_SECRET: "s".repeat(40), XENON_ORIGIN: url });
 const browser = await chromium.launch();
 const mcp = new Client({ name: "live", version: "1" });
 let runner: ReturnType<typeof start> | undefined;
@@ -63,6 +63,8 @@ try {
   await page.evaluate(() => { location.hash = "console/connect"; });
   await page.getByRole("button", { name: "Keep this workspace" }).click();
   await page.getByText("Signed in with 1 passkey").waitFor();
+  // Shown at once after signing in, without reloading the page.
+  await page.getByRole("button", { name: "Add webhook" }).waitFor({ timeout: 15000 });
   await page.getByLabel("Name of the machine").fill("laptop");
   await page.getByRole("button", { name: "Pair a runner" }).click();
   const shown = await page.locator("pre", { hasText: "runner pair" }).innerText();

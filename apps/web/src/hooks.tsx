@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { View } from "../../../packages/shared/state.ts";
 import { request } from "./lib.ts";
 import { Code } from "./parts.tsx";
 
@@ -15,13 +16,14 @@ const names: Record<string, string> = {
 };
 const kinds = { slack: "Slack", discord: "Discord", webhook: "Webhook" } as const;
 /** Only shown on servers that send webhooks, to accounts with a passkey. */
-export function Hooks() {
+export function Hooks({ state }: { state: View }) {
   const [list, setList] = useState<{ events: string[]; hooks: Hook[] }>();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [signing, setSigning] = useState("");
   const load = useCallback(() => request("hooks").then((v) => setList(v as never), () => setList(undefined)), []);
-  useEffect(() => void load(), [load]);
+  // Asked again whenever the workspace changes: signing in with a passkey is one such change.
+  useEffect(() => void load(), [load, state]);
   if (!list) return null;
   const act = async (work: () => Promise<unknown>) => {
     setBusy(true);
