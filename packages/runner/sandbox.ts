@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { exec, type Options } from "./exec.ts";
 import { proxySource } from "./proxy.ts";
 /**
@@ -119,6 +120,51 @@ export type Command = {
   /** Where in the workspace to run it. */
   folder?: string;
 };
+/** The network rules for a scope: what an open engagement may reach, with names pinned to addresses. */
+export type ScopeRules = {
+  /** Names, `*.domain` wildcards and IPv4 ranges. */
+  hosts: string[];
+  /** Ports that may be dialled. */
+  ports: number[];
+  /** New connections a second, at most. */
+  rps?: number;
+  /** Addresses per name, tried in order; DNS is never asked for a pinned name. */
+  pinned?: Record<string, string[]>;
+};
+const dnsName = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
+const octetsFit = (s: string) => s.split(".").every((n) => Number(n) < 256);
+const address = z.string().regex(/^(\d{1,3}\.){3}\d{1,3}$/, "Give an IPv4 address.").refine(octetsFit, "Give an IPv4 address.");
+/** A host entry is a name, a `*.domain`, or an IPv4 range of 1 to 32 bits. */
+const ruleOk = (s: string) =>
+  dnsName.test(s) ||
+  (s.startsWith("*.") && dnsName.test(s.slice(2))) ||
+  (/^(\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(s) && octetsFit(s.split("/")[0]) && Number(s.split("/")[1]) >= 1 && Number(s.split("/")[1]) <= 32);
+export const scopeRules = z.strictObject({
+  hosts: z.array(z.string().max(300).refine(ruleOk, "Each host must be a name, a *.domain or an IPv4 range.")).min(1).max(100),
+  ports: z.array(z.number().int().min(1).max(65535)).min(1).max(10000),
+  rps: z.number().int().min(1).max(1000).optional(),
+  pinned: z
+    .record(
+      z.string().max(253).regex(/^[a-z0-9-]+(\.[a-z0-9-]+)*$/, "Give a host name."),
+      z.array(address).min(1).max(20),
+    )
+    .optional(),
+});
+/** Check engagement network rules, or throw with a plain reason. */
+export function checkRules(rules: ScopeRules): ScopeRules {
+  try {
+    return scopeRules.parse(rules);
+  } catch {
+    throw Error("Those network rules are not valid.");
+  }
+}
+/** A network that stays open for a whole engagement: every command joins it, and the proxy keeps its decisions. */
+export type Network = {
+  run(c: Command): Promise<Result>;
+  /** The proxy's recent decisions, as the /xenon-log JSON. */
+  log(): Promise<string>;
+  close(): Promise<void>;
+};
 export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
   const l = { ...defaults, ...limits };
   const problem = await available();
@@ -130,12 +176,15 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
     keeper = volume + "-keeper",
     // Without nocopy, Docker gives an empty workspace the owner and files of the image.
     mount = volume + ":/work:nocopy";
+  // Set while a scope's network and proxy exist, so nothing else may create a second one.
+  let open: (() => Promise<void>) | undefined;
   const remove = async () => {
     const { out } = await docker(["ps", "-aq", "--filter", "label=" + label + "=" + id]);
     const ids = out.toString().split("\n").filter(Boolean);
     if (ids.length) await docker(["rm", "-f", ...ids]);
     await docker(["network", "rm", volume]);
     await docker(["volume", "rm", "-f", volume]);
+    open = undefined;
   };
   try {
     for (const name of new Set([base, proxyImage])) await pull(name);
@@ -156,31 +205,80 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
   }
   const inside = (args: string[], o?: Options) =>
     must(["exec", ...(o?.input === undefined ? [] : ["-i"]), keeper, ...args], o);
-  /** A network with no way out except a proxy that knows the allowed hosts. */
-  async function gate(hosts: string[]) {
+  /** The proxy env for the old per-command list of plain hosts. */
+  const listEnv = (hosts: string[]) => {
     if (!hosts.length || !hosts.every((h) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(h)))
       throw Error("That list of hosts is not valid.");
+    return ["ALLOW=" + hosts.join(",")];
+  };
+  /** A network with no way out except a proxy told, through `env`, what may leave. One is open at a time. */
+  const gate = async (env: string[]) => {
+    if (open) throw Error("Close the open scope first.");
     const name = keeper.replace("-keeper", "-proxy");
     await must([
       "network", "create", "--internal", ...tags(id),
       "--ipv6=false", "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated", volume,
     ]);
     const close = async () => {
+      open = undefined;
       await docker(["rm", "-f", name]);
       await docker(["network", "rm", volume]);
     };
     try {
       await must([
         "run", "-d", "--name", name, ...cage(id, { ...l, memory: 128, processes: 64 }),
-        "-e", "ALLOW=" + hosts.join(","), "--entrypoint", "node", proxyImage, "-e", proxySource,
+        ...env.flatMap((e) => ["-e", e]), "--entrypoint", "node", proxyImage, "-e", proxySource,
       ], { ms: 10 * 60000 });
       await must(["network", "connect", "--alias", "proxy", volume, name]);
     } catch (e) {
       await close();
       throw e;
     }
+    open = close;
     return close;
-  }
+  };
+  /** One command in a container of its own, on the network `net`, with `env`. */
+  const start = async (c: Command, net: string, env: Record<string, string>): Promise<Result> => {
+    if (!c.command.length) throw Error("There is no command.");
+    const name = volume + "-" + crypto.randomUUID().slice(0, 8);
+    const limit = AbortSignal.timeout(c.ms ?? l.ms);
+    const signal = c.signal ? AbortSignal.any([limit, c.signal]) : limit;
+    const kill = () => void docker(["rm", "-f", name]).catch(() => {});
+    signal.addEventListener("abort", kill);
+    try {
+      // The shell only joins the two output streams. The command is passed as arguments.
+      const args = c.report ? c.command : ["sh", "-c", 'exec "$@" 2>&1', "sh", ...c.command];
+      const r = await docker(
+        [
+          "run", "--name", name, ...cage(id, l),
+          "--network", net,
+          "-v", mount + (c.readOnly ? ",ro" : ""),
+          "-w", c.folder ? "/work/" + safePath(c.folder) : "/work",
+          ...Object.entries(env).flatMap(([k, v]) => ["-e", k + "=" + v]),
+          ...Object.keys(c.secrets ?? {}).flatMap((k) => ["-e", k]),
+          "--entrypoint", args[0], image(c.image ?? base), ...args.slice(1),
+        ],
+        { ms: l.life, max: c.report ? 32 << 20 : l.output, ...(c.secrets ? { env: { ...process.env, ...c.secrets } } : {}) },
+      );
+      if (c.report && r.cut) throw Error("The report is too large.");
+      const text = r.out.toString("utf8");
+      const half = l.output >> 1;
+      return {
+        code: r.code,
+        output: r.cut
+          ? text.slice(0, half) + `\n[${r.cut} bytes left out]\n` + text.slice(-half)
+          : text || (r.code >= 125 ? r.err : ""),
+        ...(signal.aborted
+          ? { stopped: c.signal?.aborted ? ("cancelled" as const) : ("time" as const) }
+          : r.code === 137
+            ? { stopped: "memory" as const }
+            : {}),
+      };
+    } finally {
+      signal.removeEventListener("abort", kill);
+      await docker(["rm", "-f", name]);
+    }
+  };
   return {
     id,
     /** Unpack a tar stream into the workspace. */
@@ -208,54 +306,47 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
       await inside(["rm", "-f", "--", "./" + safePath(path)]);
     },
     async run(c: Command): Promise<Result> {
-      if (!c.command.length) throw Error("There is no command.");
-      const name = volume + "-" + crypto.randomUUID().slice(0, 8);
-      const close = c.network && (await gate(c.network));
-      const proxy = "http://proxy:3128";
-      const env = {
-        HOME: "/tmp",
-        CI: "1",
-        ...c.env,
-        ...(c.network ? { HTTPS_PROXY: proxy, https_proxy: proxy } : {}),
-      };
-      const limit = AbortSignal.timeout(c.ms ?? l.ms);
-      const signal = c.signal ? AbortSignal.any([limit, c.signal]) : limit;
-      const kill = () => void docker(["rm", "-f", name]).catch(() => {});
-      signal.addEventListener("abort", kill);
+      const close = c.network && (await gate(listEnv(c.network)));
       try {
-        // The shell only joins the two output streams. The command is passed as arguments.
-        const args = c.report ? c.command : ["sh", "-c", 'exec "$@" 2>&1', "sh", ...c.command];
-        const r = await docker(
-          [
-            "run", "--name", name, ...cage(id, l),
-            "--network", c.network ? volume : "none",
-            "-v", mount + (c.readOnly ? ",ro" : ""),
-            "-w", c.folder ? "/work/" + safePath(c.folder) : "/work",
-            ...Object.entries(env).flatMap(([k, v]) => ["-e", k + "=" + v]),
-            ...Object.keys(c.secrets ?? {}).flatMap((k) => ["-e", k]),
-            "--entrypoint", args[0], image(c.image ?? base), ...args.slice(1),
-          ],
-          { ms: l.life, max: c.report ? 32 << 20 : l.output, ...(c.secrets ? { env: { ...process.env, ...c.secrets } } : {}) },
-        );
-        if (c.report && r.cut) throw Error("The report is too large.");
-        const text = r.out.toString("utf8");
-        const half = l.output >> 1;
-        return {
-          code: r.code,
-          output: r.cut
-            ? text.slice(0, half) + `\n[${r.cut} bytes left out]\n` + text.slice(-half)
-            : text || (r.code >= 125 ? r.err : ""),
-          ...(signal.aborted
-            ? { stopped: c.signal?.aborted ? ("cancelled" as const) : ("time" as const) }
-            : r.code === 137
-              ? { stopped: "memory" as const }
-              : {}),
-        };
+        const proxy = "http://proxy:3128";
+        return await start(c, c.network ? volume : "none", {
+          HOME: "/tmp",
+          CI: "1",
+          ...c.env,
+          ...(c.network ? { HTTPS_PROXY: proxy, https_proxy: proxy } : {}),
+        });
       } finally {
-        signal.removeEventListener("abort", kill);
-        await docker(["rm", "-f", name]);
         await close?.();
       }
+    },
+    /** A network that stays open for a whole engagement. The caller vetted `rules`: every pinned address is public unless it said otherwise. */
+    async scope(rules: ScopeRules): Promise<Network> {
+      const v = checkRules(rules);
+      const env = ["ALLOW=" + v.hosts.join(","), "PORTS=" + v.ports.join(",")];
+      if (v.rps) env.push("RPS=" + String(v.rps));
+      if (v.pinned) env.push("PIN=" + Object.entries(v.pinned).map(([n, ips]) => n + "=" + ips.join(",")).join(";"));
+      const close = await gate(env);
+      const proxy = "http://proxy:3128";
+      return {
+        run: (c: Command) =>
+          start(c, volume, {
+            HOME: "/tmp",
+            CI: "1",
+            ...c.env,
+            HTTP_PROXY: proxy,
+            http_proxy: proxy,
+            HTTPS_PROXY: proxy,
+            https_proxy: proxy,
+          }),
+        log: async () =>
+          (
+            await must([
+              "exec", keeper.replace("-keeper", "-proxy"), "node", "-e",
+              "fetch('http://127.0.0.1:3128/xenon-log').then((r) => r.text()).then((t) => process.stdout.write(t))",
+            ])
+          ).toString("utf8"),
+        close,
+      };
     },
     close: remove,
   };
