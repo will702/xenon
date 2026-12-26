@@ -9,7 +9,8 @@ import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
 import type { Draft } from "../../../packages/agent/index.ts";
 import { category, cwes } from "../../../packages/agent/knowledge.ts";
-import { cleanCopy, place, plural, type Sync } from "./lib.ts";
+import { describe } from "../../../packages/reports/normalize.ts";
+import { cleanCopy, levels, place, plural, type Sync } from "./lib.ts";
 import { Findings, Level } from "./parts.tsx";
 import { InteractiveConstellation } from "./constellation.tsx";
 import {
@@ -19,12 +20,8 @@ import {
 } from "./motion.ts";
 
 const goals = ["Prioritize release risk", "Inspect conflicting evidence"];
-const FILTER_LEVELS = [
-  { key: "", label: "All" },
-  { key: "error", label: "Critical" },
-  { key: "warning", label: "Warning" },
-  { key: "note", label: "Note" },
-] as const;
+const severities = ["Critical", "Warning", "Note", "Unrated"] as const;
+const severityLabel = (f: Finding) => levels[f.level] ?? "Unrated";
 
 /**
  * DPR-scaled 2D Canvas radial arc gauge visualizing live severity distribution
@@ -153,12 +150,23 @@ export function Review({
   const openTickets = tickets.filter((t) => !t.done).length;
   const errorCount = findings.filter((f) => f.level === "error").length;
   const warningCount = findings.filter((f) => f.level === "warning").length;
+  const noteCount = findings.filter((f) => f.level === "note").length;
+  const unratedCount = findings.filter(
+    (f) => severityLabel(f) === "Unrated",
+  ).length;
+  const filterCounts = [
+    ["", "All", findings.length],
+    ["Critical", "Critical", errorCount],
+    ["Warning", "Warning", warningCount],
+    ["Note", "Note", noteCount],
+    ...(unratedCount > 0 ? ([["Unrated", "Unrated", unratedCount]] as const) : []),
+  ] as const;
   const decided = (id: string) => decisions.find((d) => d.id === id);
   const pending = run?.drafts.filter((d) => !decided(d.id)) ?? [];
   const q = query.trim().toLowerCase();
   const rows = findings.filter(
     (f) =>
-      (!level || f.level === level) &&
+      (!level || severityLabel(f) === level) &&
       (f.id + f.title + f.rule + f.path).toLowerCase().includes(q),
   );
 
@@ -168,8 +176,8 @@ export function Review({
     );
   }, [rows.length]);
 
-  const keyState = useRef({ rows, focusedIndex, onOpen });
-  keyState.current = { rows, focusedIndex, onOpen };
+  const keyState = useRef({ rows, onOpen });
+  keyState.current = { rows, onOpen };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -183,23 +191,35 @@ export function Review({
           target.isContentEditable);
       if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
 
-      const { rows: list, focusedIndex: idx, onOpen: openFinding } =
-        keyState.current;
+      const { rows: list, onOpen: openFinding } = keyState.current;
+      const allRows = [
+        ...(rootRef.current?.querySelectorAll<HTMLElement>(".rows .row") ?? []),
+      ];
+      const activeIdx = allRows.indexOf(document.activeElement as HTMLElement);
+
       if (e.key === "/") {
         e.preventDefault();
         searchRef.current?.focus();
-      } else if ((e.key === "j" || e.key === "ArrowDown") && list.length > 0) {
+      } else if (
+        (e.key === "j" || e.key === "ArrowDown") &&
+        allRows.length > 0
+      ) {
         e.preventDefault();
-        setFocusedIndex((prev) =>
-          prev < 0 ? 0 : Math.min(list.length - 1, prev + 1),
-        );
-      } else if ((e.key === "k" || e.key === "ArrowUp") && list.length > 0) {
+        const nextIdx =
+          activeIdx < 0 ? 0 : Math.min(allRows.length - 1, activeIdx + 1);
+        allRows[nextIdx]?.focus({ preventScroll: true });
+        allRows[nextIdx]?.scrollIntoView?.({ block: "nearest" });
+        setFocusedIndex(nextIdx);
+      } else if ((e.key === "k" || e.key === "ArrowUp") && allRows.length > 0) {
         e.preventDefault();
-        setFocusedIndex((prev) => (prev <= 0 ? 0 : prev - 1));
-      } else if (e.key === "Enter" && idx >= 0 && list[idx]) {
+        const nextIdx = activeIdx <= 0 ? 0 : activeIdx - 1;
+        allRows[nextIdx]?.focus({ preventScroll: true });
+        allRows[nextIdx]?.scrollIntoView?.({ block: "nearest" });
+        setFocusedIndex(nextIdx);
+      } else if (e.key === "Enter" && activeIdx >= 0 && list[activeIdx]) {
         if (target?.closest(".row")) return;
         e.preventDefault();
-        openFinding(list[idx]);
+        openFinding(list[activeIdx]);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -218,7 +238,15 @@ export function Review({
   const hoveredFinding = hoveredId
     ? findings.find((f) => f.id === hoveredId)
     : undefined;
-  const activeRingLevel = hoveredFinding?.level || level || undefined;
+  const levelForRing =
+    level === "Critical"
+      ? "error"
+      : level === "Warning"
+        ? "warning"
+        : level === "Note"
+          ? "note"
+          : undefined;
+  const activeRingLevel = hoveredFinding?.level || levelForRing;
 
   useStaggerEntrance(
     rootRef,
@@ -256,6 +284,13 @@ export function Review({
             </a>
           </div>
         </div>
+
+        {state.dropped && (
+          <p className="alert">
+            Not imported: {describe(state.dropped)}. They were not looked at, so
+            they are not fixed either.
+          </p>
+        )}
 
         <div className="xe-triage-bar">
           {decisions.length > 0 ? (
@@ -505,16 +540,14 @@ export function Review({
               role="group"
               aria-label="Filter by severity"
             >
-              {FILTER_LEVELS.map((opt) => (
+              {filterCounts.map(([key, label, count]) => (
                 <button
-                  key={opt.key}
+                  key={label}
                   type="button"
-                  className={
-                    "xe-seg-btn" + (level === opt.key ? " active" : "")
-                  }
-                  onClick={() => setLevel(opt.key)}
+                  className={"xe-seg-btn" + (level === key ? " active" : "")}
+                  onClick={() => setLevel(key)}
                 >
-                  {opt.label}
+                  {label} <span className="xe-seg-count">{count}</span>
                 </button>
               ))}
             </div>
@@ -526,6 +559,7 @@ export function Review({
                 className="xe-search-input"
                 type="search"
                 aria-label="Search findings"
+                aria-keyshortcuts="/"
                 placeholder="Search title, rule or path"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}

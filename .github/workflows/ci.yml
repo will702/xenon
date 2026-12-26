@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # Without Docker the sandbox, fix, session and infrastructure tests skip
+      # themselves and the run stays green. They decide with available(), so
+      # the same check here fails the job instead.
+      - name: Require Docker for the sandbox tests
+        run: |
+          docker version
+          node --input-type=module -e '
+            const { available } = await import("./packages/runner/sandbox.ts");
+            const problem = await available();
+            if (problem) { console.error(problem); process.exit(1); }
+            console.log("Docker is ready; the sandbox tests will run.");
+          '
+      # The optional dashboard test needs jsdom; install it without saving.
+      - run: npm install --no-save --no-audit --no-fund jsdom@31.3.0
+      - name: Test
+        run: npx vitest run --reporter=verbose
+        env:
+          JSDOM_PATH: jsdom
+  # The built app in a real browser, on the Node server: workflow, CSP, motion and widths.
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Browser workflow
+        run: |
+          node apps/server/main.ts &
+          for i in $(seq 1 50); do curl -sf http://127.0.0.1:8787/api/health && break; sleep 0.2; done
+          node tests/live.ts
+        env:
+          DATA_DIR: ${{ runner.temp }}/data
+          RATE_LIMIT: "1000"

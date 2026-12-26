@@ -5,29 +5,20 @@ import { cleanCopy, levels, place } from "./lib.ts";
 import { pulseControl, useFlipList } from "./motion.ts";
 
 /**
- * Restored fd1324c geometric Xenon refraction prism wordmark.
+ * Official Xenon 3-ellipse atomic orbital mark synced from upstream icon.svg.
  */
 export function Wordmark() {
   return (
     <span className="wordmark">
       <svg
         className="xe-brand-glyph"
-        viewBox="0 0 24 24"
+        viewBox="0 0 32 32"
         fill="none"
         aria-hidden="true"
       >
-        <path
-          d="M4.5 4.5L11.2 12L4.5 19.5H8.3L13.1 14.1L15.7 12L8.3 4.5H4.5Z"
-          fill="#F4F6FA"
-        />
-        <path
-          d="M19.5 4.5H15.7L12.1 8.6L14 10.7L19.5 4.5Z"
-          fill="#5AC2FF"
-        />
-        <path
-          d="M14 13.3L12.1 15.4L15.7 19.5H19.5L14 13.3Z"
-          fill="#F4F6FA"
-        />
+        <ellipse cx="16" cy="16" rx="14" ry="5.5" />
+        <ellipse cx="16" cy="16" rx="14" ry="5.5" transform="rotate(60 16 16)" />
+        <ellipse cx="16" cy="16" rx="14" ry="5.5" transform="rotate(120 16 16)" />
       </svg>
       <span>Xenon</span>
     </span>

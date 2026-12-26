@@ -99,7 +99,7 @@ it("drives triage over MCP but cannot approve", async () => {
     server.close();
   }
 });
-it("serves ten tools, three resources and one prompt over MCP stdio with no approval capability", async () => {
+it("serves thirteen tools, three resources and one prompt over MCP stdio with no approval capability", async () => {
   const client = new Client({ name: "test", version: "1" });
   try {
     await client.connect(
@@ -110,14 +110,17 @@ it("serves ten tools, three resources and one prompt over MCP stdio with no appr
     );
     const tools = (await client.listTools()).tools;
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "check_site",
       "compare_reports",
       "draft_remediation_plan",
       "get_decisions",
       "get_finding_evidence",
       "get_proposals",
+      "get_site_results",
       "import_report",
       "list_findings",
       "list_projects",
+      "list_sites",
       "summarize_security_status",
       "verify_fixes",
     ]);
@@ -126,7 +129,7 @@ it("serves ten tools, three resources and one prompt over MCP stdio with no appr
     );
     expect(
       tools.filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name).sort(),
-    ).toEqual(["draft_remediation_plan", "import_report", "verify_fixes"]);
+    ).toEqual(["check_site", "draft_remediation_plan", "import_report", "verify_fixes"]);
     expect((await client.listResources()).resources.map((r) => r.name).sort()).toEqual(
       ["decisions", "findings", "proposals"],
     );

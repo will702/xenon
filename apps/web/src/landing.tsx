@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ArrowUpRight, UploadSimple } from "@phosphor-icons/react";
+import { ArrowRight, UploadSimple } from "@phosphor-icons/react";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
 import { session } from "../../../packages/agent/tools.ts";
@@ -8,6 +8,7 @@ import { cleanCopy, place, plural, short, type Ledger } from "./lib.ts";
 import { Level, Wordmark } from "./parts.tsx";
 import { Seal } from "./seal.tsx";
 import { XenonHeroOrb } from "./orb.tsx";
+import { WorkflowStage } from "./workflow-stage.tsx";
 import { useOpticalReveals } from "./scroll.ts";
 import { pulseControl, recoilElement, runViewTransition } from "./motion.ts";
 
@@ -60,7 +61,7 @@ export function Landing({
           </div>
 
           <nav aria-label="Page">
-            <a href="#workflow">Workflow</a>
+            <a href="#process">Workflow</a>
             <a href="#capabilities">Capabilities</a>
             <a href="#privacy">Privacy</a>
             <a href="#verify">Verify</a>
@@ -138,214 +139,10 @@ export function Landing({
           </p>
         </section>
 
-        {/* Section 3: Sticky 3D Smoked-Glass Card Stack (Zero Eyebrows, 4 Distinct Interiors) */}
-        <section id="workflow" className="xe-stack-section">
-          <div className="xe-section-head xe-scroll-reveal" data-reveal="pending">
-            <h2>The agent proposes. A person decides.</h2>
-            <p>
-              Four stages of release security review that lock verifiable proof
-              before any ticket opens.
-            </p>
-          </div>
+        {/* Section 3: Interactive Step-by-Step Animated Workflow Timeline */}
+        <WorkflowStage state={state} headHash={head?.hash ?? undefined} />
 
-          <div className="xe-stack-theater">
-            {/* Sticky Card 1: Funnel + Live Hotspots */}
-            <article className="xe-stack-card xe-stack-1">
-              <div className="xe-stack-copy">
-                <h3>
-                  Collapse {totalRefs} noisy alerts into {state.findings.length}{" "}
-                  exact hotspots.
-                </h3>
-                <p>
-                  Validates up to 200 SARIF 2.1.0 results across eight scanner
-                  runs, strips secret patterns, and fingerprints duplicates by
-                  tool, rule, path, and line hash.
-                </p>
-                <a className="text-button" href="#console/review">
-                  <span>Inspect PasarKita findings</span>
-                  <ArrowUpRight weight="bold" aria-hidden="true" />
-                </a>
-              </div>
-              <div className="xe-stack-visual">
-                <div className="xe-funnel-visual">
-                  <div className="xe-funnel-row">
-                    <span>Raw SARIF</span>
-                    <div className="xe-funnel-track">
-                      <div className="xe-funnel-fill full" />
-                    </div>
-                    <strong>{totalRefs}</strong>
-                  </div>
-                  <div className="xe-funnel-row">
-                    <span>Grouped</span>
-                    <div className="xe-funnel-track">
-                      <div className="xe-funnel-fill mid" />
-                    </div>
-                    <strong>{state.findings.length}</strong>
-                  </div>
-                  <div className="xe-funnel-row">
-                    <span>Review cap</span>
-                    <div className="xe-funnel-track">
-                      <div className="xe-funnel-fill sharp" />
-                    </div>
-                    <strong>3 max</strong>
-                  </div>
-                </div>
-                <ul className="xe-preview-list">
-                  {state.findings.slice(0, 3).map((f) => (
-                    <li key={f.key} className="xe-preview-item">
-                      <Level level={f.level} />
-                      <span className="xe-preview-title">
-                        {cleanCopy(f.title)}
-                      </span>
-                      <span className="xe-preview-count">{f.refs.length}x</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </article>
-
-            {/* Sticky Card 2: Reversed Composition (Timeline Left / Copy Right) */}
-            <article className="xe-stack-card xe-stack-2 xe-stack-reverse">
-              <div className="xe-stack-visual">
-                <ol className="xe-mini-trace">
-                  <li data-active="true">
-                    <span className="xe-trace-fn">
-                      <span className="xe-step-num">1</span>
-                      <code>project_context()</code>
-                    </span>
-                    <span>Loads scope and human-only release policy</span>
-                  </li>
-                  <li data-active="true">
-                    <span className="xe-trace-fn">
-                      <span className="xe-step-num">2</span>
-                      <code>inventory()</code>
-                    </span>
-                    <span>
-                      Indexes {state.findings.length} unique findings
-                    </span>
-                  </li>
-                  <li data-active="true">
-                    <span className="xe-trace-fn">
-                      <span className="xe-step-num">3</span>
-                      <code>evidence(ids)</code>
-                    </span>
-                    <span>Verifies aliased metadata with zero source paths</span>
-                  </li>
-                  <li data-active="true">
-                    <span className="xe-trace-fn">
-                      <span className="xe-step-num">4</span>
-                      <code>propose(ids)</code>
-                    </span>
-                    <span>Queues top verified candidates for human sign-off</span>
-                  </li>
-                </ol>
-              </div>
-              <div className="xe-stack-copy">
-                <h3>Rank release risks without exposing file paths.</h3>
-                <p>
-                  Real file paths are aliased before leaving your server and
-                  restored only in your browser. Any proposal citing an
-                  unverified ID is rejected server-side.
-                </p>
-                <a className="text-button" href="#privacy">
-                  <span>See live redaction payload</span>
-                  <ArrowUpRight weight="bold" aria-hidden="true" />
-                </a>
-              </div>
-            </article>
-
-            {/* Sticky Card 3: Sculpted Remediation Ticket Artifact */}
-            <article className="xe-stack-card xe-stack-3">
-              <div className="xe-stack-copy">
-                <h3>Tickets open only from a verified browser session.</h3>
-                <p>
-                  Reviewers edit owner, remediation steps, and verification
-                  criteria before approving or declining. Headless CLI and MCP
-                  bearer keys receive HTTP 403 on every approval route.
-                </p>
-                <a className="text-button" href="#console/tickets">
-                  <span>Open ticket board</span>
-                  <ArrowUpRight weight="bold" aria-hidden="true" />
-                </a>
-              </div>
-              <div className="xe-stack-visual">
-                <div className="xe-metal-pass xe-ticket-artifact">
-                  <div className="xe-ticket-artifact-head">
-                    <code>TK-1</code>
-                    <span>Signed in web session</span>
-                  </div>
-                  <p className="xe-metal-title">
-                    {finding
-                      ? cleanCopy(finding.title)
-                      : "Verified Remediation Ticket"}
-                  </p>
-                  <dl className="xe-ticket-artifact-dl">
-                    <div>
-                      <dt>Owner</dt>
-                      <dd>Backend</dd>
-                    </div>
-                    <div>
-                      <dt>Action</dt>
-                      <dd>
-                        Strip raw customer fields before checkout logger writes.
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Headless API</dt>
-                      <dd>HTTP 403 on decide and close endpoints</dd>
-                    </div>
-                  </dl>
-                </div>
-              </div>
-            </article>
-
-            {/* Sticky Card 4: Full-Width Top Header + Interactive Terminal/MCP Switcher */}
-            <article className="xe-stack-card xe-stack-4 xe-stack-wide">
-              <div className="xe-card4-head">
-                <div>
-                  <h3>One workspace across Web, CLI, and MCP.</h3>
-                  <p>
-                    Trigger scans from CI or query findings from a coding agent
-                    against the exact same workspace state.
-                  </p>
-                </div>
-                <div className="xe-seg-group" role="tablist">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={surfaceTab === "cli"}
-                    className={
-                      "xe-seg-btn" + (surfaceTab === "cli" ? " active" : "")
-                    }
-                    onClick={() => runViewTransition(() => setSurfaceTab("cli"))}
-                  >
-                    Command line
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={surfaceTab === "mcp"}
-                    className={
-                      "xe-seg-btn" + (surfaceTab === "mcp" ? " active" : "")
-                    }
-                    onClick={() => runViewTransition(() => setSurfaceTab("mcp"))}
-                  >
-                    MCP client
-                  </button>
-                </div>
-              </div>
-              <div className="xe-mini-terminal">
-                <pre>
-                  {surfaceTab === "cli"
-                    ? "node apps/cli/main.ts login\nnode apps/cli/main.ts scan --import\nnode apps/cli/main.ts analyze\nnode apps/cli/main.ts compare fixtures/before.json fixtures/after.json"
-                    : '{\n  "mcpServers": {\n    "xenon": {\n      "command": "node",\n      "args": ["/absolute/path/apps/mcp/main.ts"]\n    }\n  }\n}'}
-                </pre>
-              </div>
-            </article>
-          </div>
-        </section>
-
-        {/* Section 4: Asymmetric Smoked-Glass Bento Grid (Visual-First Interiors, Zero Pill Soup) */}
+        {/* Section 4: Web / CLI / MCP Parity + Capabilities Bento */}
         <section
           id="capabilities"
           className="xe-bento-section xe-scroll-reveal"
@@ -355,9 +152,53 @@ export function Landing({
             <h2>Built for release-day signal, not dashboard theater.</h2>
             <p>
               Strict validation, verifiable SARIF pointers, and hard boundaries
-              between machine analysis and human ownership.
+              between machine analysis and human ownership across Web, CLI, and
+              MCP.
             </p>
           </div>
+
+          <article className="xe-bento-card xe-bento-deep xe-parity-card">
+            <div className="xe-card4-head">
+              <div>
+                <h3>One workspace across Web, CLI, and MCP.</h3>
+                <p>
+                  Trigger scans from CI or query findings from a coding agent
+                  against the exact same workspace state.
+                </p>
+              </div>
+              <div className="xe-seg-group" role="tablist">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={surfaceTab === "cli"}
+                  className={
+                    "xe-seg-btn" + (surfaceTab === "cli" ? " active" : "")
+                  }
+                  onClick={() => runViewTransition(() => setSurfaceTab("cli"))}
+                >
+                  Command line
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={surfaceTab === "mcp"}
+                  className={
+                    "xe-seg-btn" + (surfaceTab === "mcp" ? " active" : "")
+                  }
+                  onClick={() => runViewTransition(() => setSurfaceTab("mcp"))}
+                >
+                  MCP client
+                </button>
+              </div>
+            </div>
+            <div className="xe-mini-terminal">
+              <pre>
+                {surfaceTab === "cli"
+                  ? "node apps/cli/main.ts login\nnode apps/cli/main.ts scan --import\nnode apps/cli/main.ts analyze\nnode apps/cli/main.ts compare fixtures/before.json fixtures/after.json"
+                  : '{\n  "mcpServers": {\n    "xenon": {\n      "command": "node",\n      "args": ["/absolute/path/apps/mcp/main.ts"]\n    }\n  }\n}'}
+              </pre>
+            </div>
+          </article>
 
           <div className="xe-bento-grid">
             <article className="xe-bento-card xe-bento-wide xe-bento-cobalt">
@@ -555,7 +396,7 @@ export function Landing({
           </div>
           <div className="xe-sitemap-col">
             <span className="xe-sitemap-head">Product</span>
-            <a href="#workflow">Workflow</a>
+            <a href="#process">Workflow</a>
             <a href="#capabilities">Capabilities</a>
             <a href="#privacy">Privacy proof</a>
             <a href="#verify">Tamper bench</a>

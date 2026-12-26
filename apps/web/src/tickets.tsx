@@ -1,8 +1,9 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowCounterClockwise,
   ArrowRight,
   ArrowUpRight,
+  CaretDown,
   Check,
 } from "@phosphor-icons/react";
 import type { View } from "../../../packages/shared/state.ts";
@@ -11,6 +12,7 @@ import {
   cleanCopy,
   place,
   plural,
+  request,
   verdictFor,
   verdicts,
   type Sync,
@@ -29,6 +31,7 @@ export function Tickets({
   sync: Sync;
   onOpen: (f: Finding) => void;
 }) {
+  const trackers = useTrackers(state);
   const open = state.tickets.filter((t) => !t.done),
     done = state.tickets.filter((t) => t.done);
   const boardRef = useRef<HTMLDivElement>(null);
@@ -80,6 +83,8 @@ export function Tickets({
               </p>
             </div>
           )}
+
+          {trackers && t.ticket && <Send ticket={t.ticket} info={trackers} />}
 
           <div className="actions">
             <button
@@ -167,6 +172,123 @@ export function Tickets({
         </div>
         </>
       )}
+    </div>
+  );
+}
+
+type Tracker = { name: string; kind: string; host: string };
+type Sent = { ticket: string; tracker: string; url: string };
+type Info = { trackers: Tracker[]; exports: Sent[]; reload: () => void };
+
+/** Trackers come from the runners' projects.json; sending happens there, not here. */
+function useTrackers(state: View): Info | undefined {
+  const [info, setInfo] = useState<Omit<Info, "reload">>();
+  const load = () =>
+    request("jobs").then(
+      (v) => {
+        const j = v as unknown as {
+          exports?: Sent[];
+          runners: { trackers: string | null }[];
+        };
+        if (!j.exports) return setInfo(undefined);
+        const trackers = j.runners.flatMap((r) =>
+          r.trackers ? (JSON.parse(r.trackers) as Tracker[]) : [],
+        );
+        setInfo({
+          trackers: trackers.filter(
+            (t, i) => trackers.findIndex((x) => x.name === t.name) === i,
+          ),
+          exports: j.exports,
+        });
+      },
+      () => setInfo(undefined),
+    );
+  useEffect(() => {
+    if (state.accounts) void load();
+  }, [state.accounts, state.version]);
+  return info && { ...info, reload: () => void load() };
+}
+
+/** A link only on the host its kind of tracker lives on; anything else stays text. */
+const safe = (kind: string | undefined, url: string) => {
+  try {
+    const host = new URL(url).host;
+    return (
+      (kind === "issues" && host === "github.com") ||
+      (kind === "jira" && /^[\w-]+\.atlassian\.net$/.test(host)) ||
+      (kind === "linear" && host === "linear.app")
+    );
+  } catch {
+    return false;
+  }
+};
+
+function Send({ ticket, info }: { ticket: string; info: Info }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const sent = info.exports.filter((e) => e.ticket === ticket);
+  const left = info.trackers.filter(
+    (t) => !sent.some((e) => e.tracker === t.name),
+  );
+  if (!info.trackers.length) return null;
+  return (
+    <div className="hint xe-tracker-send">
+      {sent.map((e) => {
+        const kind = info.trackers.find((t) => t.name === e.tracker)?.kind;
+        return (
+          <p key={e.tracker}>
+            In {e.tracker}:{" "}
+            {safe(kind, e.url) ? (
+              <a href={e.url} rel="noreferrer noopener" target="_blank">
+                {e.url}
+              </a>
+            ) : (
+              <code>{e.url}</code>
+            )}
+          </p>
+        );
+      })}
+      {left.length > 0 && (
+        <form
+          className="inline-form"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            const tracker = String(
+              new FormData(ev.currentTarget).get("tracker"),
+            );
+            setBusy(true);
+            request("jobs/send-ticket", { ticket, tracker })
+              .then(
+                () => setNote("Queued. The runner sends it within seconds."),
+                (e) => setNote((e as Error).message),
+              )
+              .finally(() => {
+                setBusy(false);
+                info.reload();
+              });
+          }}
+        >
+          <span className="xe-select-wrap">
+            <select name="tracker" aria-label={"Tracker for " + ticket}>
+              {left.map((t) => (
+                <option key={t.name} value={t.name}>
+                  {t.name} ({t.host})
+                </option>
+              ))}
+            </select>
+            <CaretDown
+              weight="bold"
+              className="xe-select-caret"
+              aria-hidden="true"
+            />
+          </span>
+          <button type="submit" className="button quiet" disabled={busy}>
+            Send to tracker
+          </button>
+        </form>
+      )}
+      {note && <p role="status">{note}</p>}
+      <p>Closing it in the tracker does not close it here.</p>
     </div>
   );
 }

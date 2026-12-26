@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Cpu, Sparkle, X } from "@phosphor-icons/react";
+import { ZodError } from "zod";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
+import { normalize } from "../../../packages/reports/normalize.ts";
 import { session } from "../../../packages/agent/tools.ts";
 import { cleanCopy, place, plural, type Sync } from "./lib.ts";
 import { Code, Level } from "./parts.tsx";
+import { ProbeForm } from "./probe.tsx";
 
 export type Open =
   | { finding: Finding }
@@ -32,8 +35,11 @@ export function Sheet({
   const [over, setOver] = useState(false);
 
   useEffect(() => {
-    if (open) dialog.current?.showModal();
-    else dialog.current?.close();
+    if (open) {
+      if (!dialog.current?.open) dialog.current?.showModal();
+    } else if (dialog.current?.open) {
+      dialog.current.close();
+    }
   }, [open]);
 
   const upload = open && "upload" in open ? open.upload : undefined;
@@ -68,7 +74,6 @@ export function Sheet({
   }, [state.run, f]);
 
   const closeDialog = () => {
-    dialog.current?.close();
     onClose();
   };
 
@@ -79,15 +84,28 @@ export function Sheet({
 
   const read = async (file?: File) => {
     if (!file || busy) return;
-    if (file.size > 1000000)
-      return onError("This file is larger than 1 MB. Split the report first.");
-    let report: unknown;
+    if (file.size > 100_000_000)
+      return onError("This file is larger than 100 MB. Split the report first.");
+    let raw: unknown;
     try {
-      report = JSON.parse(await file.text());
+      raw = JSON.parse(await file.text());
     } catch {
       return onError("This file is not valid JSON. Choose a SARIF 2.1.0 file.");
     }
-    await send({ report });
+    let normal: ReturnType<typeof normalize>;
+    try {
+      normal = normalize(raw);
+    } catch (e) {
+      return onError(
+        e instanceof ZodError ? e.issues[0].message : (e as Error).message,
+      );
+    }
+    const body = { report: normal.report, dropped: normal.dropped };
+    if (new Blob([JSON.stringify(body)]).size > 1000000)
+      return onError(
+        "Even with at most 200 results this report is larger than 1 MB. Split it by tool first.",
+      );
+    await send(body);
   };
 
   return (
@@ -95,7 +113,9 @@ export function Sheet({
       ref={dialog}
       className={f ? "xe-drawer" : "xe-modal"}
       aria-labelledby="sheet-title"
-      onClose={() => open && onClose()}
+      onClose={() => {
+        if (!dialog.current?.open && open) onClose();
+      }}
       onClick={(e) => e.target === e.currentTarget && closeDialog()}
     >
       <div className="sheet">
@@ -161,6 +181,8 @@ export function Sheet({
             >
               {f.refs.join("\n")}
             </Code>
+
+            {state.accounts && <ProbeForm finding={f.id} />}
 
             {maskedPayload && (
               <section className="xe-drawer-section">
@@ -305,7 +327,10 @@ export function Sheet({
               <strong>
                 {busy ? "Importing" : "Choose or drop a SARIF file"}
               </strong>
-              <span>SARIF 2.1.0, up to 1 MB, 8 runs and 200 results</span>
+              <span>
+                SARIF 2.1.0. Past 8 runs or 200 results, the most severe are kept
+                and the rest listed
+              </span>
               <input
                 type="file"
                 accept=".json,.sarif"

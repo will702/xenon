@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import type { View } from "../../../packages/shared/state.ts";
+import { describe } from "../../../packages/reports/normalize.ts";
 import { compare, type Finding } from "../../../packages/reports/index.ts";
 import { cleanCopy, verdictFor, verdicts, type Sync } from "./lib.ts";
 import { Findings } from "./parts.tsx";
@@ -63,6 +64,12 @@ export function Compare({
           proof of a fix, so Xenon also shows whether the new scan looked for
           it. Tickets stay open until you confirm them.
         </p>
+        {state.afterDropped && (
+          <p className="alert">
+            Not loaded from the follow-up: {describe(state.afterDropped)}.
+            Findings among them count as not seen, never as fixed.
+          </p>
+        )}
       </div>
 
       <div className="xe-stack-md">

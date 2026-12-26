@@ -31,5 +31,12 @@ Source Serif 4 for page titles, landing headings and summaries, Geist for everyt
 - One primary button per task area.
 - Show hidden data as a solid bar that contains blanks, never the hidden text.
 - State limits in plain words next to the claim they limit. No invented customers, quotes or numbers.
-- The hero seal turning into place is the only large motion, and it stops under reduced motion.
+- Two large motions only: the hero seal turning into place, and the process section, which stays put while each step engraves one band of the workspace seal. Both stop under reduced motion.
+
+## Motion
+
+- Motion shows what changed: rows glide when filtered or decided, things that open slide in, a seal that breaks recoils once. Nothing moves just to be seen.
+- Curve `--out`, 200 to 360ms. Translate, rotate, scale and opacity; the busy line (its background position) and the dialog backdrop (its colour) are the exceptions.
+- CSS first (`@starting-style`, `animation-timeline`), then `element.animate()` in `src/motion.ts`. No animation library, no inline style attributes.
+- Without scroll timelines, on small screens or under reduced motion, everything is simply there.
 - Everything is self-hosted. The content security policy allows `'self'` only, so no inline fonts or scripts.

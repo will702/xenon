@@ -141,3 +141,13 @@ it("reads versions from addresses and banners only", () => {
   expect([...versions("/*! jQuery v3.5.0 | (c) */")]).toEqual([["jquery", "3.5.0"]]);
   expect([...versions("jQuery UI 1.2 vue-router@4.0.1 jquery-migrate-3.3.2.js")]).toEqual([]);
 });
+it("tells about each result as soon as it is known", async () => {
+  const s = await start({ "/": { headers: good, body: "hi" }, "*": { status: 404 } });
+  const heard: { check: string; requests: number }[] = [];
+  const results = await inspect(visitor(host, { ...s.door, go }), s.door.advisories, undefined, (r) =>
+    heard.push({ check: r.check, requests: s.seen.length }),
+  );
+  expect(heard.map((h) => h.check)).toEqual(results.map((r) => r.check));
+  // The first result was known while there were pages still to ask for.
+  expect(heard[0].requests).toBeLessThan(s.seen.length);
+});

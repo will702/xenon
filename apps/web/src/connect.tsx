@@ -5,6 +5,7 @@ import { Code } from "./parts.tsx";
 import { Account } from "./account.tsx";
 import { Engine } from "./engine.tsx";
 import { Runners } from "./runners.tsx";
+import { Hooks } from "./hooks.tsx";
 import { useStaggerEntrance } from "./motion.ts";
 
 export function Connect({
@@ -83,6 +84,7 @@ node apps/cli/main.ts analyze`}
 
       <Account state={state} sync={sync} />
       {state.accounts && <Runners state={state} busy={!!busy} sync={sync} />}
+      {state.accounts && <Hooks />}
       <Engine state={state} busy={busy} sync={sync} />
     </div>
   );

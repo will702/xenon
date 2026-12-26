@@ -24,6 +24,20 @@ try {
   await page.getByText("24 report entries grouped into 6 findings").waitFor();
   await click("Run analysis");
   await page.getByText("3 proposals waiting").waitFor();
+  // Severity parts filter the list, and the keyboard walks it.
+  await page.getByRole("button", { name: /^Critical \d+$/ }).click();
+  assert.equal(await page.locator(".rows .row").count(), 1);
+  await page.getByRole("button", { name: /^All \d+$/ }).click();
+  await page.locator("h1").click();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  assert.ok(await page.locator(".rows li:nth-child(2) .row").evaluate((el) => el === document.activeElement));
+  await page.keyboard.press("Enter");
+  await page.getByRole("dialog").waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog").waitFor({ state: "hidden" });
+  await page.keyboard.press("/");
+  assert.ok(await page.getByLabel("Search findings").evaluate((el) => el === document.activeElement));
   await click("Approve and open ticket");
   await page.getByText("2 proposals waiting").waitFor();
   await click("Decline");
@@ -56,6 +70,29 @@ try {
       );
     }
   }
+  // The pinned process fits the smallest screen that pins it, and lets go under reduced motion.
+  await page.evaluate(() => { location.hash = ""; });
+  await page.locator(".landing").waitFor();
+  for (const [width, height] of [[1024, 672], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("#process")!;
+      scrollTo({ top: el.offsetTop + el.offsetHeight - innerHeight, behavior: "instant" });
+    });
+    const { top, bottom, position } = await page.evaluate(() => {
+      const box = (q: string) => document.querySelector(q)!.getBoundingClientRect();
+      return {
+        top: box(".story h2").top,
+        bottom: box(".story li:last-child").bottom,
+        position: getComputedStyle(document.querySelector(".story")!).position,
+      };
+    });
+    assert.equal(position, "sticky");
+    assert.ok(top >= 0 && bottom <= height, `process is cut off at ${width}x${height}: ${top} to ${bottom}`);
+  }
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  assert.equal(await page.locator(".story").evaluate((el) => getComputedStyle(el).position), "static");
+  assert.ok(await page.locator(".story-seal").isHidden());
   assert.deepEqual(problems, []);
   console.log("Browser workflow OK");
 } finally {
