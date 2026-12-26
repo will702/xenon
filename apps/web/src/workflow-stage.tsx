@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
+  CheckCircle,
+  EyeSlash,
   LockKey,
   Pause,
   Play,
   ShieldCheck,
-  ShieldWarning,
+  Sparkle,
+  UploadSimple,
 } from "@phosphor-icons/react";
 import type { View } from "../../../packages/shared/state.ts";
 import { cleanCopy } from "./lib.ts";
@@ -15,27 +18,27 @@ import { prefersReducedMotion } from "./motion.ts";
 const STEPS = [
   {
     id: "dedupe",
-    title: "Clean scanner noise",
-    summary:
-      "Merge 24 repeated alerts into 6 unique hotspots and strip secrets on import.",
+    title: "Drop your scan",
+    summary: "24 noisy scanner alerts merge into 6 clear hotspots.",
+    verb: "Click Import",
   },
   {
     id: "mask",
-    title: "Mask paths before AI",
-    summary:
-      "Replace real file paths with aliases so any model ranks risk blind to your repo.",
+    title: "AI ranks blindly",
+    summary: "Real file paths stay hidden behind aliases while AI ranks risk.",
+    verb: "Click Analyze",
   },
   {
     id: "gate",
-    title: "Human approves the ticket",
-    summary:
-      "CLI and MCP tools hit HTTP 403; only an engineer in the web console mints a ticket.",
+    title: "You click Approve",
+    summary: "CLI and MCP bots get blocked; only your click opens a ticket.",
+    verb: "Click Approve",
   },
   {
     id: "seal",
-    title: "Verify fix and seal log",
-    summary:
-      "Confirm the next scan actually checked the rule, then chain every act in SHA-256.",
+    title: "Confirm & seal",
+    summary: "Re-scan proves the fix checked the rule, then locks the hash seal.",
+    verb: "Click Confirm",
   },
 ] as const;
 
@@ -46,9 +49,9 @@ const SEAL_HASHES = [
 ];
 
 /**
- * Interactive, concrete step-by-step animated timeline walking through a single real finding
- * (`XE-101` in `checkout/payment.ts:81`) so both developers and non-specialists immediately
- * understand how Xenon dedupes, masks, enforces human gating, and seals the release trail.
+ * Interactive miniature Xenon workspace walkthrough driven by scroll position,
+ * clicks, or auto-play, featuring an animated virtual mouse cursor that glides
+ * between mini controls and visibly clicks each action without inline styles.
  * Preserves `tests/live.ts` geometry & reduced-motion contracts on `#process` / `.story` / `.story-seal`.
  */
 export function WorkflowStage({
@@ -59,10 +62,12 @@ export function WorkflowStage({
   headHash?: string;
 }) {
   const sectionRef = useRef<HTMLElement>(null);
-  const stageRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const cursorArrowRef = useRef<HTMLDivElement>(null);
+  const cursorRippleRef = useRef<HTMLSpanElement>(null);
   const [activeStep, setActiveStep] = useState(0);
   const [autoPlay, setAutoPlay] = useState(() => !prefersReducedMotion());
-  const userPinned = useRef(false);
+  const pinnedScrollY = useRef<number | null>(null);
 
   const sampleFinding = state.findings[0];
   const sampleTitle = cleanCopy(
@@ -74,14 +79,10 @@ export function WorkflowStage({
     (sampleFinding?.line ?? 81);
   const sampleId = sampleFinding?.id ?? "XE-101";
   const sampleRule = sampleFinding?.rule ?? "LOG-01";
-  const rawCount = Math.max(
-    8,
-    state.findings.reduce((n, f) => n + f.refs.length, 0),
-  );
   const groupedCount = Math.max(1, state.findings.length);
   const sealedHash = headHash ?? SEAL_HASHES[0];
 
-  // Scrub active step with scroll progress through the sticky runway unless pinned/paused
+  // Scroll-scrubbed virtual mouse progression along #process sticky runway
   useEffect(() => {
     const el = sectionRef.current;
     if (!el || prefersReducedMotion()) return;
@@ -89,7 +90,10 @@ export function WorkflowStage({
 
     const update = () => {
       raf = 0;
-      if (userPinned.current) return;
+      if (pinnedScrollY.current !== null) {
+        if (Math.abs(window.scrollY - pinnedScrollY.current) < 90) return;
+        pinnedScrollY.current = null;
+      }
       const rect = el.getBoundingClientRect();
       const span = Math.max(1, el.offsetHeight - window.innerHeight);
       if (rect.top > 120 || rect.bottom < window.innerHeight - 80) return;
@@ -109,35 +113,73 @@ export function WorkflowStage({
     };
   }, []);
 
-  // Optional gentle auto-advance timer when Auto-play is active
+  // Optional gentle auto-advance loop
   useEffect(() => {
     if (!autoPlay || prefersReducedMotion()) return;
     const id = window.setInterval(() => {
       setActiveStep((prev) => (prev + 1) % STEPS.length);
-    }, 4800);
+    }, 4600);
     return () => window.clearInterval(id);
   }, [autoPlay]);
 
-  // Smooth WAAPI cross-lift on scene change (zero inline styles)
+  // Glide -> click pulse & ripple WAAPI choreography whenever activeStep changes
   useEffect(() => {
-    const node = stageRef.current;
-    if (!node || prefersReducedMotion() || typeof node.animate !== "function") {
-      return;
+    if (prefersReducedMotion()) return;
+
+    const body = bodyRef.current;
+    if (body && typeof body.animate === "function") {
+      body.animate(
+        [
+          { opacity: 0.45, transform: "translateY(8px)" },
+          { opacity: 1, transform: "translateY(0)" },
+        ],
+        { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
     }
-    node.animate(
-      [
-        { opacity: 0.35, transform: "translateY(10px)" },
-        { opacity: 1, transform: "translateY(0)" },
-      ],
-      { duration: 280, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-    );
+
+    const arrow = cursorArrowRef.current;
+    if (arrow && typeof arrow.animate === "function") {
+      arrow.animate(
+        [
+          { transform: "scale(1)" },
+          { transform: "scale(1)", offset: 0.62 },
+          { transform: "scale(0.82)", offset: 0.78 },
+          { transform: "scale(1)" },
+        ],
+        { duration: 760, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
+
+    const ripple = cursorRippleRef.current;
+    if (ripple && typeof ripple.animate === "function") {
+      ripple.animate(
+        [
+          { transform: "translate(-50%, -50%) scale(0.2)", opacity: 0 },
+          {
+            transform: "translate(-50%, -50%) scale(0.2)",
+            opacity: 0,
+            offset: 0.64,
+          },
+          {
+            transform: "translate(-50%, -50%) scale(0.45)",
+            opacity: 0.9,
+            offset: 0.68,
+          },
+          { transform: "translate(-50%, -50%) scale(2.4)", opacity: 0 },
+        ],
+        { duration: 920, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+    }
   }, [activeStep]);
 
   const pickStep = (idx: number) => {
-    userPinned.current = true;
+    pinnedScrollY.current = window.scrollY;
     setAutoPlay(false);
     setActiveStep(idx);
   };
+
+  const activeNav =
+    activeStep <= 1 ? "review" : activeStep === 2 ? "tickets" : "ledger";
 
   return (
     <section id="process" ref={sectionRef} className="process">
@@ -146,7 +188,8 @@ export function WorkflowStage({
           <div className="story-head-copy">
             <h2>The agent proposes. A person decides.</h2>
             <p className="story-sub">
-              Follow one bug from raw alert to tamper-evident receipt.
+              Scroll or click a step to watch the cursor walk through one live
+              bug.
             </p>
           </div>
           <div className="story-head-tools">
@@ -155,7 +198,7 @@ export function WorkflowStage({
               className="xe-play-btn"
               aria-pressed={autoPlay}
               onClick={() => {
-                userPinned.current = !autoPlay;
+                pinnedScrollY.current = autoPlay ? window.scrollY : null;
                 setAutoPlay((prev) => !prev);
               }}
             >
@@ -164,7 +207,7 @@ export function WorkflowStage({
               ) : (
                 <Play weight="bold" aria-hidden="true" />
               )}
-              <span>{autoPlay ? "Pause loop" : "Auto-play"}</span>
+              <span>{autoPlay ? "Pause" : "Auto-play"}</span>
             </button>
             <div className="story-seal" aria-hidden="true">
               <Seal large hash={sealedHash} />
@@ -198,199 +241,263 @@ export function WorkflowStage({
             })}
           </ol>
 
+          {/* Miniature Interactive Xenon App Window + Scroll-Driven Virtual Mouse Cursor */}
           <div
-            ref={stageRef}
-            className="xe-story-stage"
+            className="xe-demo-window"
             aria-live="polite"
             data-scene={String(activeStep)}
           >
-            {activeStep === 0 && (
-              <div className="xe-scene xe-scene-dedupe">
-                <div className="xe-scene-caption">
-                  <span className="xe-scene-tag">Live noise collapse</span>
-                  <span>
-                    {rawCount} raw alerts -&gt; {groupedCount} grouped -&gt; 3 max
-                  </span>
-                </div>
+            {/* Virtual Mouse Cursor gliding between targets */}
+            <div
+              className="xe-ghost-cursor"
+              data-step={String(activeStep)}
+              aria-hidden="true"
+            >
+              <span ref={cursorRippleRef} className="xe-cursor-ripple" />
+              <div ref={cursorArrowRef} className="xe-cursor-pointer">
+                <svg
+                  className="xe-cursor-svg"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M4.5 3.5L19.5 11.2L12.6 13.4L10.2 20.5L4.5 3.5Z"
+                    fill="#F8FAFC"
+                    stroke="#060A14"
+                    strokeWidth="1.6"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+                <span className="xe-cursor-tag">{STEPS[activeStep].verb}</span>
+              </div>
+            </div>
 
-                <div className="xe-raw-stream">
-                  <div className="xe-raw-card xe-flow-a">
-                    <code>Semgrep / LOG-01</code>
-                    <span>{samplePath}</span>
+            {/* Mini App Header Bar */}
+            <div className="xe-win-bar">
+              <div className="xe-win-brand">
+                <span className="xe-win-dots" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+                <strong>PasarKita</strong>
+              </div>
+
+              <div className="xe-win-tabs" aria-hidden="true">
+                <span data-active={activeNav === "review" ? "true" : undefined}>
+                  Review
+                </span>
+                <span
+                  data-active={activeNav === "tickets" ? "true" : undefined}
+                >
+                  Tickets
+                </span>
+                <span data-active={activeNav === "ledger" ? "true" : undefined}>
+                  Ledger
+                </span>
+              </div>
+
+              <button
+                type="button"
+                className={
+                  "xe-win-btn" + (activeStep === 0 ? " xe-btn-hot" : "")
+                }
+                onClick={() => pickStep(0)}
+              >
+                <UploadSimple weight="bold" aria-hidden="true" />
+                <span>Import SARIF</span>
+              </button>
+            </div>
+
+            {/* Visual-First Interactive Mini App Viewport */}
+            <div ref={bodyRef} className="xe-win-body">
+              {activeStep === 0 && (
+                <div className="xe-mini-screen">
+                  <div className="xe-visual-funnel">
+                    <div className="xe-mini-donut" aria-hidden="true">
+                      <span>{groupedCount}</span>
+                    </div>
+                    <div className="xe-funnel-bars">
+                      <div className="xe-fbar-row">
+                        <span>Semgrep + CodeQL alerts</span>
+                        <div className="xe-fbar-track">
+                          <i className="bar-raw" />
+                        </div>
+                        <b>24</b>
+                      </div>
+                      <div className="xe-fbar-row">
+                        <span>Clean unique hotspots</span>
+                        <div className="xe-fbar-track">
+                          <i className="bar-clean" />
+                        </div>
+                        <b>6</b>
+                      </div>
+                    </div>
                   </div>
-                  <div className="xe-raw-card xe-flow-b">
-                    <code>CodeQL / js/log-secret</code>
-                    <span>{samplePath}</span>
+
+                  <div className="xe-mini-rows">
+                    <div className="xe-mini-row hot">
+                      <span className="xe-dot-bar crit" />
+                      <span className="xe-mrow-title">{sampleTitle}</span>
+                      <code>8x -&gt; 1</code>
+                    </div>
+                    <div className="xe-mini-row">
+                      <span className="xe-dot-bar warn" />
+                      <span className="xe-mrow-title">
+                        Dependency update overdue
+                      </span>
+                      <code>6x -&gt; 1</code>
+                    </div>
+                    <div className="xe-mini-row">
+                      <span className="xe-dot-bar warn" />
+                      <span className="xe-mrow-title">
+                        Order data lacks retention
+                      </span>
+                      <code>4x -&gt; 1</code>
+                    </div>
                   </div>
-                  <div className="xe-raw-card xe-flow-c">
-                    <code>Secret scrub</code>
-                    <span className="xe-redact-pill">
-                      token=sk_live_98xK..
+                </div>
+              )}
+
+              {activeStep === 1 && (
+                <div className="xe-mini-screen">
+                  <div className="xe-win-toolbar">
+                    <span className="xe-tool-pill">
+                      <EyeSlash weight="bold" aria-hidden="true" />
+                      <span>Paths aliased locally</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="xe-win-cta xe-btn-hot"
+                      onClick={() => pickStep(1)}
+                    >
+                      <Sparkle weight="fill" aria-hidden="true" />
+                      <span>Run analysis</span>
+                    </button>
+                  </div>
+
+                  <div className="xe-mask-visual">
+                    <div className="xe-mask-box local">
+                      <span className="xe-box-cap">Stays on your server</span>
+                      <code className="xe-blur-path">{samplePath}</code>
+                    </div>
+                    <div className="xe-mask-arrow" aria-hidden="true">
+                      <span />
+                    </div>
+                    <div className="xe-mask-box ai">
+                      <span className="xe-box-cap">AI only sees alias</span>
+                      <code>file-01.ts ({sampleId})</code>
+                    </div>
+                  </div>
+
+                  <div className="xe-rank-chips">
+                    <span className="xe-rchip top">
+                      <b>#1</b> {sampleTitle}
+                    </span>
+                    <span className="xe-rchip">
+                      <b>#2</b> Overdue package
+                    </span>
+                    <span className="xe-rchip">
+                      <b>#3</b> Retention
                     </span>
                   </div>
                 </div>
+              )}
 
-                <div className="xe-funnel-beam" aria-hidden="true">
-                  <span />
-                </div>
-
-                <div className="xe-clean-hotspot">
-                  <div className="xe-clean-top">
-                    <span className="level level-error">Critical</span>
-                    <code>
-                      {sampleId} / {sampleRule}
-                    </code>
-                    <strong className="xe-clean-ratio">
-                      {sampleFinding?.refs.length ?? 8} alerts -&gt; 1 hotspot
-                    </strong>
-                  </div>
-                  <strong>{sampleTitle}</strong>
-                  <code>{samplePath}</code>
-                </div>
-              </div>
-            )}
-
-            {activeStep === 1 && (
-              <div className="xe-scene xe-scene-mask">
-                <div className="xe-scene-caption">
-                  <span className="xe-scene-tag">Metadata-only AI boundary</span>
-                  <span>Read-only / zero repo source sent</span>
-                </div>
-
-                <div className="xe-mask-bridge">
-                  <div className="xe-bridge-node">
-                    <span className="xe-bridge-label">Your server</span>
-                    <code className="xe-bridge-real">{samplePath}</code>
-                  </div>
-
-                  <div className="xe-bridge-prism" aria-hidden="true">
-                    <span className="xe-bridge-pulse" />
-                    <span>Mask</span>
-                  </div>
-
-                  <div className="xe-bridge-node xe-bridge-masked">
-                    <span className="xe-bridge-label">Model receives</span>
-                    <code className="xe-bridge-alias">
-                      path-1/file-1.ts ({sampleId})
-                    </code>
-                  </div>
-                </div>
-
-                <div className="xe-scene-trace">
-                  <div className="xe-scene-step xe-st-1">
-                    <code>inventory()</code>
-                    <span>6 masked groups / max 3 proposals</span>
-                  </div>
-                  <div className="xe-scene-step xe-st-2">
-                    <code>evidence([&quot;{sampleId}&quot;])</code>
-                    <span>Checks 8 conflicting refs</span>
-                  </div>
-                  <div className="xe-scene-step xe-st-3">
-                    <code>propose(&quot;{sampleId}&quot;)</code>
-                    <span>Draft ready for engineer review</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {activeStep === 2 && (
-              <div className="xe-scene xe-scene-gate">
-                <div className="xe-scene-caption">
-                  <span className="xe-scene-tag">Human authority boundary</span>
-                  <span>Machine proposals never auto-open tickets</span>
-                </div>
-
-                <div className="xe-gate-lanes">
-                  <div className="xe-gate-lane blocked">
-                    <div className="xe-lane-actor">
-                      <ShieldWarning weight="fill" aria-hidden="true" />
-                      <span>CLI / MCP agent</span>
-                    </div>
-                    <div className="xe-lane-track" aria-hidden="true">
-                      <span className="xe-lane-dot" />
-                    </div>
-                    <code className="xe-lane-result bad">HTTP 403 Blocked</code>
-                  </div>
-
-                  <div className="xe-gate-lane allowed">
-                    <div className="xe-lane-actor">
-                      <LockKey weight="fill" aria-hidden="true" />
-                      <span>Human engineer</span>
-                    </div>
-                    <div className="xe-lane-track" aria-hidden="true">
-                      <span className="xe-lane-dot" />
-                    </div>
-                    <code className="xe-lane-result ok">Mint TK-1</code>
-                  </div>
-                </div>
-
-                <div className="xe-clean-hotspot">
-                  <div className="xe-clean-top">
-                    <span className="xe-ticket-chip">TK-1</span>
-                    <span className="level level-error">Open</span>
-                    <code>Owner: Backend</code>
-                  </div>
-                  <strong>{sampleTitle}</strong>
-                  <span className="xe-gate-check">
-                    Check: Strip payment tokens from logger and re-scan {sampleRule}
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {activeStep === 3 && (
-              <div className="xe-scene xe-scene-seal">
-                <div className="xe-scene-caption">
-                  <span className="xe-scene-tag">Coverage + SHA-256 chain</span>
-                  <span>External checkpoints + offline proof</span>
-                </div>
-
-                <div className="xe-coverage-card">
-                  <div>
-                    <span>Follow-up scan</span>
-                    <strong>{sampleId} not seen</strong>
-                  </div>
-                  <div>
-                    <span>Scanner coverage</span>
-                    <strong className="ok">Ran {sampleRule} on file</strong>
-                  </div>
-                  <div>
-                    <span>Ticket status</span>
-                    <strong>Waits for human sign-off</strong>
-                  </div>
-                </div>
-
-                <div className="xe-seal-strip">
-                  {SEAL_HASHES.map((hash, i) => (
-                    <div key={hash} className="xe-seal-node">
-                      <Seal hash={hash} />
-                      <div>
-                        <strong>
-                          {i === 0
-                            ? "Imported"
-                            : i === 1
-                              ? "Approved TK-1"
-                              : "Confirmed fixed"}
-                        </strong>
-                        <code>{hash.slice(0, 10)}..</code>
+              {activeStep === 2 && (
+                <div className="xe-mini-screen">
+                  <div className="xe-gate-split">
+                    <div className="xe-mini-proposal">
+                      <div className="xe-prop-head">
+                        <span className="level level-error">Critical</span>
+                        <code>{sampleId}</code>
+                      </div>
+                      <strong>{sampleTitle}</strong>
+                      <div className="xe-prop-actions">
+                        <button
+                          type="button"
+                          className="xe-win-cta xe-btn-hot"
+                          onClick={() => pickStep(2)}
+                        >
+                          <CheckCircle weight="bold" aria-hidden="true" />
+                          <span>Approve</span>
+                        </button>
+                        <span className="xe-btn-muted">Decline</span>
                       </div>
                     </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
-            <div className="xe-stage-foot">
-              <span className="xe-stage-foot-note">
-                <ShieldCheck weight="bold" aria-hidden="true" />
-                <span>Every transition above runs live on PasarKita.</span>
-              </span>
-              <a className="text-button" href="#console/review">
-                <span>Try it in workspace</span>
-                <ArrowRight weight="bold" aria-hidden="true" />
-              </a>
+                    <div className="xe-gate-outcomes">
+                      <div className="xe-outcome-card pass">
+                        <span className="xe-badge-mint">TK-1 Created</span>
+                        <span>Assigned to Backend team</span>
+                      </div>
+                      <div className="xe-outcome-card block">
+                        <LockKey weight="fill" aria-hidden="true" />
+                        <div>
+                          <b>CLI &amp; MCP blocked</b>
+                          <span>Returns HTTP 403</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeStep === 3 && (
+                <div className="xe-mini-screen">
+                  <div className="xe-verify-mini">
+                    <div className="xe-verify-info">
+                      <div className="xe-prop-head">
+                        <span className="xe-badge-mint">TK-1</span>
+                        <span className="xe-cov-badge">
+                          <ShieldCheck weight="fill" aria-hidden="true" />
+                          <span>Rule {sampleRule} verified</span>
+                        </span>
+                      </div>
+                      <strong>Disappeared in follow-up scan</strong>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="xe-win-cta xe-btn-hot"
+                      onClick={() => pickStep(3)}
+                    >
+                      <span>Confirm fixed</span>
+                    </button>
+                  </div>
+
+                  <div className="xe-mini-seals">
+                    {SEAL_HASHES.map((hash, i) => (
+                      <div key={hash} className="xe-seal-chip">
+                        <Seal hash={hash} />
+                        <div>
+                          <strong>
+                            {i === 0
+                              ? "Imported"
+                              : i === 1
+                                ? "TK-1 Open"
+                                : "Sealed"}
+                          </strong>
+                          <code>{hash.slice(0, 8)}..</code>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
+        </div>
+
+        <div className="xe-story-footer">
+          <span className="xe-story-foot-note">
+            Interactive preview synced to PasarKita sample
+          </span>
+          <a className="text-button" href="#console/review">
+            <span>Open live workspace</span>
+            <ArrowRight weight="bold" aria-hidden="true" />
+          </a>
         </div>
       </div>
     </section>

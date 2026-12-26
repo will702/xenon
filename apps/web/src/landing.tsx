@@ -117,8 +117,7 @@ export function Landing({
             <a className="xe-hero-seal-line" href="#verify">
               {head?.hash ? (
                 <>
-                  <Seal hash={head.hash} />
-                  <span>Workspace seal, entry {head.version}</span>
+                  <span>Verified seal, entry {head.version}</span>
                   <code title={head.hash}>{short(head.hash)}</code>
                 </>
               ) : (
