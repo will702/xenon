@@ -43,7 +43,8 @@ export type Intensity = (typeof intensities)[number];
 export const meaning: Record<Intensity, string> = {
   passive: "Looks the way any visitor could: which ports answer, what software runs, which links and files are public, and the headers. Nothing is sent that a browser would not send.",
   standard: "Passive, and checks for known weaknesses with requests that only read. Nothing is meant to change.",
-  intrusive: "Standard, and sends test input to forms and parameters: injection checks and guessing hidden pages, within the rate signed here. Accounts can be locked and the target's logs will show it.",
+  intrusive:
+    "Standard, and sends test input to forms and parameters: injection checks, guessing hidden pages, and the proof of a known weakness, within the rate signed here. Accounts can be locked and the target's logs will show it. Nothing is meant to crash the target, change what it stores, or stay on it.",
 };
 /** Ports a server or a browser answers on. */
 export const web = [80, 443, 3000, 5000, 8000, 8008, 8080, 8081, 8443, 8888];

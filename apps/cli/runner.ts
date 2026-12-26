@@ -5,6 +5,7 @@ import { label, missing, probe } from "../../packages/providers/index.ts";
 import { find } from "../../packages/providers/models.ts";
 import { engine, home, projects, token } from "../../packages/runner/config.ts";
 import { available, tidy } from "../../packages/runner/sandbox.ts";
+import { gather, standing } from "../../packages/runner/belt.ts";
 import { openSession } from "../../packages/runner/session.ts";
 import { loadIdentity, saveIdentity, supervisor, type Call } from "../../packages/runner/supervisor.ts";
 const usage = `xenon runner pair <url>            Pair with the code from Connect (asked for, or XENON_PAIR_CODE)
@@ -19,6 +20,8 @@ xenon runner infra <project> [commit]
                                    Plan a Terraform change from merged code and ask for approval
 xenon runner push <project> <branch>
                                    Ask for approval to push a xenon/* branch
+xenon runner belt [--get]          Say what this machine can test with; --get brings what is missing
+                                   (images and three checked files, about 1.5 GB)
 
 Projects are listed in ${home}/projects.json`;
 const post = (url: string, key?: string): Call => async (step, body) => {
@@ -73,6 +76,25 @@ export async function runner([cmd, ...args]: string[]): Promise<unknown> {
       await session.close();
     }
     return;
+  }
+  if (cmd === "belt") {
+    if (args.some((a) => a !== "--get")) throw Error(usage);
+    if (args.includes("--get")) await gather(home);
+    const problem = await available();
+    const tools = await standing(home);
+    for (const t of tools) note((t.needs.length ? "missing " : "ready   ") + t.name.padEnd(11) + "from " + t.least + (t.needs.length ? "   needs " + t.needs.join(", ") : ""));
+    let model = "not set, so the tools run by themselves";
+    try {
+      model = engine().model;
+    } catch {
+      // Said as it is.
+    }
+    note("model    " + model);
+    return {
+      docker: problem ?? "running",
+      tools: tools.map((t) => ({ tool: t.name, from: t.least, ...(t.needs.length ? { needs: t.needs } : {}) })),
+      model,
+    };
   }
   if (cmd !== "push" && cmd !== "pr" && cmd !== "start" && cmd !== "fix" && cmd !== "check" && cmd !== "infra") throw Error(usage);
   const me = loadIdentity(home);

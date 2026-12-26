@@ -19,6 +19,13 @@ import { mostProbes, probe, probeId } from "./probe.ts";
 import { access, infraPlan, isInfra, planning, readInfra, type Target } from "./infra.ts";
 import { readCharter, type Charter } from "./charter.ts";
 import { busy, type openSandbox } from "./sandbox.ts";
+import { present, type Name } from "./belt.ts";
+import { openEngagement, type Engagement } from "./engage.ts";
+import { handed, pentest, type Pentest } from "../agent/engage.ts";
+import { toSarif, type Run } from "../reports/scans.ts";
+import { engine } from "./config.ts";
+import { clip } from "../reports/sarif.ts";
+import type { Engine } from "../providers/types.ts";
 import { inspect, owned, Stopped, visitor, type Answer, type Door, type Result } from "./site.ts";
 /**
  * The trusted half. It holds the credentials and decides for itself: the server may
@@ -118,9 +125,14 @@ export function supervisor(o: {
   log?: (line: string) => void;
   /** How trackers are reached; replaced in tests. */
   send?: typeof fetch;
+  /** For a test: how names resolve, and addresses it may call a lab. Never honoured elsewhere. */
+  resolve?: (host: string) => Promise<string[]>;
+  lab?: string[];
 }) {
   const { me, call, home } = o;
   const log = o.log ?? (() => {});
+  /** What this machine can test with, looked at when the runner starts and every so often after. */
+  let tools: Name[] = [], beltKnown = false;
   /** GitHub for github.com remotes, GitLab for any other https remote the owner wrote down. */
   let hubs: { github?: Hub; gitlab?: Hub } = {};
   const hubOf = (remote: string): Hub =>
@@ -697,8 +709,10 @@ export function supervisor(o: {
         })),
       );
       await call("trackers", { trackers });
-      // What this machine can test with. The tool belt says what it has.
-      await call("belt", { tools: [] });
+      // What this machine can test with, looked at now rather than remembered.
+      tools = await present(home);
+      beltKnown = true;
+      await call("belt", { tools });
     },
     /**
      * Whether the charter may be acted on from here, today. Asked before the signature is used,
@@ -740,6 +754,79 @@ export function supervisor(o: {
       // On disk before acting, so a crash cannot use it again.
       mark(home, "used", await sha256(a.id));
       return c;
+    },
+    /**
+     * An engagement, from the charter a person signed to its report. The tools run by themselves
+     * inside the charter: the network keeps them there, and nobody is asked again.
+     */
+    async runEngagement(step: Step, c: Charter, outer?: AbortSignal): Promise<{ ok: boolean; output: string }> {
+      const { job, n } = step;
+      const halt = new AbortController();
+      const signal = outer ? AbortSignal.any([outer, halt.signal]) : halt.signal;
+      // The lease is ten minutes. A renewal that is refused means the job was called off or ran out.
+      const lost = "Its lease was not renewed, so it was called off or ran out.";
+      const keep = setInterval(() => void call("renew", { job, n }).then((r) => r.ok || halt.abort(lost), () => {}), 15000);
+      let last = 0;
+      /** What the web polls while this runs. At most every five seconds: a tool can report every few. */
+      const progress = async (phase: string, done: number) => {
+        if (Date.now() - last < 5000) return;
+        last = Date.now();
+        await call("engagement", { job, n, progress: { phase, done } }).catch(() => {});
+      };
+      let s: Engagement | undefined;
+      try {
+        // Only what this machine was found to have is offered, looked at now when it was not yet.
+        // A tool that is not here is not downloaded now: nothing in an engagement can wait on that.
+        if (!beltKnown) await this.announce();
+        s = await openEngagement(c, { home, job, have: tools, signal, open: o.open, resolve: o.resolve, lab: o.lab, log });
+        // Said once, before anything is sent. The signature that let it start is its evidence.
+        await call("engagement", { job, n, progress: { phase: "starting", done: 0 } });
+        let model: Engine | undefined;
+        try {
+          model = engine(o.env ?? process.env);
+        } catch (e) {
+          log("No model is set, so the tools run by themselves. (" + (e as Error).message + ")");
+        }
+        let run: Pentest, failure: string | undefined;
+        try {
+          run = await pentest(s, c, model, { signal, log, progress });
+        } catch (e) {
+          run = { mode: "Local rules", charter: c.name, trace: [], reported: [], calls: 0, duration: 0 };
+          failure = "The engagement stopped on an error: " + (e as Error).message;
+        }
+        // What the tools found is the report, whoever drove them. What the model reported is added to it.
+        const runs: Run[] = [
+          ...s.harvest().map((h) => ({ tool: { driver: { name: h.name } }, results: h.results })),
+          ...(run.reported.length ? [{ tool: { driver: { name: "xenon" } }, results: handed(run.reported) }] : []),
+        ];
+        const { report, dropped } = toSarif(runs);
+        const levels: { [level: string]: number } = {};
+        for (const r of runs) for (const e of r.results) levels[e.level ?? "unknown"] = (levels[e.level ?? "unknown"] ?? 0) + 1;
+        // Why it is not whole, in one sentence: each cause reads differently to the person who signed it.
+        const stopped =
+          failure ??
+          s.problem() ??
+          (outer?.aborted ? "It was called off." : halt.signal.aborted ? lost : run.blind ? "It is not whole: " + run.blind : run.stopped ? "It stopped early: " + run.stopped : undefined);
+        const state = failure && !run.calls ? "failed" : stopped ? "stopped" : "done";
+        const count = runs.reduce((sum, r) => sum + r.results.length, 0);
+        // Here first, whatever the server says. The raw evidence never leaves this machine.
+        const dir = await s
+          .save(JSON.stringify(report, null, 2), await s.egress().catch(() => ""), { charter: c, model: run.mode + (run.model ? " " + run.model : ""), tools: s.names, calls: run.calls, trace: run.trace, reported: run.reported, usage: run.usage, summary: run.summary, stopped })
+          .catch((e: Error) => (log("Nothing was kept on this machine: " + e.message), undefined));
+        await call("engaged", { job, n, state, levels, outside: [], ...(stopped ? { stopped: clip(stopped, 900) } : {}), report }).catch((e: Error) =>
+          log("The report could not be handed over: " + e.message),
+        );
+        return {
+          ok: state === "done",
+          output:
+            (state === "done" ? "Engagement done" : state === "stopped" ? "Engagement stopped" : "Engagement failed") +
+            ": " + c.name + " · " + count + " findings" + (dropped ? " (" + dropped + " more than a report holds)" : "") +
+            (stopped ? " · " + clip(stopped, 400) : "") + (dir ? " · kept in " + dir : ""),
+        };
+      } finally {
+        clearInterval(keep);
+        await s?.close().catch(() => {});
+      }
     },
     /**
      * A probe someone wrote on the web. It is kept only with a passkey signature over this
@@ -809,10 +896,7 @@ export function supervisor(o: {
         else if (step.action === "check-site") result = { ok: true, output: await this.checkNow(step) };
         else if (step.action === "send-ticket") result = { ok: true, output: await this.sendTicket(step) };
         else if (step.action === "set-probe") result = { ok: true, output: await this.setProbe(step) };
-        else if (step.action === "run-engagement") {
-          await this.engage(step);
-          throw Error("This runner has no tools to test with yet.");
-        }
+        else if (step.action === "run-engagement") result = await this.runEngagement(step, await this.engage(step));
         else if (step.action !== "push" && step.action !== "open-pr") throw Error("This runner does not do that.");
         else result = { ok: true, output: await act(step) };
       } catch (e) {

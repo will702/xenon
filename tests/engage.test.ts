@@ -1,5 +1,12 @@
-import { expect, it } from "vitest";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
 import { charter, charterText, covers, inCidr, ports, readCharter } from "../packages/runner/charter.ts";
+import { supervisor, type Call } from "../packages/runner/supervisor.ts";
+import type { openSandbox } from "../packages/runner/sandbox.ts";
+import { fake, type Turn } from "./fakes.ts";
+import { fakeSandbox } from "./session-fake.ts";
 import { sha256, verifyChain } from "../packages/shared/seal.ts";
 import { harness, jar } from "./harness.ts";
 import { passkey } from "./passkey.ts";
@@ -21,6 +28,10 @@ const made = (extra: object = {}) => ({
   report: "import",
   ...extra,
 });
+afterEach(() => vi.unstubAllGlobals());
+const tops: string[] = [];
+afterEach(() => tops.splice(0).forEach((t) => rmSync(t, { recursive: true, force: true })));
+const row = (o: object) => JSON.stringify(o) + "\n";
 const report = {
   version: "2.1.0",
   runs: [
@@ -279,4 +290,150 @@ it("tells a webhook only that an engagement started and ended, with counts", asy
   expect(bodies[1]).toMatchObject({ job, name: "Shop spring", state: "done", levels: { error: 1, warning: 1 } });
   // No target, no finding, nothing from the tools.
   expect(JSON.stringify(bodies)).not.toMatch(/shop\.example\.com|evil\.example|X-Frame|redirect/);
+});
+
+/**
+ * A runner on a sandbox that answers as told, holding the step the web already signed and gave
+ * out. Everything it asks the server goes to the real one; only the claiming is answered here,
+ * as it would be by the first claim a runner makes.
+ */
+async function runner(s: Awaited<ReturnType<typeof setup>>, held: { step: unknown }, o: { box?: ReturnType<typeof fakeSandbox>; env?: NodeJS.ProcessEnv; open?: typeof openSandbox }) {
+  const home = mkdtempSync(join(tmpdir(), "xenon-runner-"));
+  tops.push(home);
+  const seen: [string, any][] = [], logs: string[] = [];
+  // As the runner's own door does: anything the server refuses is an error here.
+  const call: Call = async (step, body) => {
+    seen.push([step, body]);
+    if (step === "claim") return { step: held.step };
+    const r = await s.call(step, body);
+    if (r.status >= 400) throw Error(r.out.error);
+    return r.out;
+  };
+  const boss = supervisor({ me: s.me, call, home, projects: {}, open: o.open ?? (async () => o.box!.sandbox), resolve: async () => ["93.184.216.34"], env: o.env, log: (l) => logs.push(l) });
+  return { home, seen, logs, boss };
+}
+const model = { XENON_MODEL_PROVIDER: "anthropic", XENON_MODEL: "claude-test", XENON_MODEL_KEY: "synthetic-model-key" };
+const kept = (home: string, job: string) => readdirSync(join(home, "engagements", job)).sort();
+
+it("a runner takes the signed step, the tools run inside the charter, and the report reaches the ledger", async () => {
+  const s = await setup();
+  const { job, ...held } = await s.held();
+  const out = row({ host: "shop.example.com", port: 8081, state: "open" }) +
+    row({ host: "shop.example.com", port: 3306, state: "open" }) +
+    row({ done: 10, open: 2, unanswered: 8, refused: 0 });
+  const { home, seen, boss } = await runner(s, held, { box: fakeSandbox({ code: 0, output: out }), env: model });
+  const quote = '"host":"shop.example.com","port":8081,"state":"open"';
+  const turns: Turn[] = [
+    [{ name: "port_scan", args: { targets: ["shop.example.com"], ports: "web" } }],
+    [{ name: "report_finding", args: { target: "shop.example.com", url: "http://shop.example.com:8081/", tool: "port_scan", quote, rule: "port-8081-open", title: "Port 8081 answers", level: "note", why: "Something listens on 8081.", fix: "Close it if nothing needs it." } }],
+    // Outside the charter: refused here, before any tool is asked.
+    [{ name: "report_finding", args: { target: "evil.example.com", url: "https://evil.example.com/", tool: "port_scan", quote, rule: "elsewhere", title: "Elsewhere", level: "error", why: "Not ours." } }],
+    [{ name: "finish_engagement", args: { summary: "Both web ports were scanned." } }],
+  ];
+  const { sent, fetch } = fake("anthropic", (n) => turns[n] as Turn);
+  await boss.once();
+  // The signature is checked before anything else; then what this machine has is looked at and told.
+  expect(seen.map(([step]) => step)).toEqual(["claim", "approval", "authorize", "trackers", "belt", "engagement", "engagement", "engaged", "finish"]);
+  expect(seen.find(([step]) => step === "belt")![1]).toEqual({ tools: expect.arrayContaining(["port_scan"]) });
+  // Said once before anything is sent, then as each tool starts.
+  expect(seen.filter(([step]) => step === "engagement").map(([, body]) => body)).toEqual([
+    { job, n: 0, progress: { phase: "starting", done: 0 } },
+    { job, n: 0, progress: { phase: "port_scan", done: 1 } },
+  ]);
+  expect(sent.at(-1)!.body).toContain("is not among the targets of this engagement");
+  const [, ended] = seen.find(([step]) => step === "engaged")!;
+  expect(ended).toMatchObject({ job, n: 0, state: "done", levels: { warning: 1, note: 1 }, outside: [] });
+  expect(ended.stopped).toBeUndefined();
+  // One run per tool, and one for what the model reported on top of what the tools found.
+  const { runs } = JSON.parse(JSON.stringify(ended.report));
+  expect(runs.map((r: { tool: { driver: { name: string } } }) => r.tool.driver.name)).toEqual(["port_scan", "xenon"]);
+  expect(runs[0].results[0]).toMatchObject({ ruleId: "port-open-3306", level: "warning", locations: [{ physicalLocation: { artifactLocation: { uri: "tcp://shop.example.com:3306" } } }] });
+  expect(runs[1].results[0]).toMatchObject({ ruleId: "xenon-port-8081-open", level: "note", message: { text: expect.stringContaining("Port 8081 answers. Something listens on 8081.") } });
+  expect(seen.at(-1)).toEqual(["finish", { job, n: 0, ok: true, output: expect.stringMatching(/^Engagement done: Shop spring · 2 findings · kept in /) }]);
+  // On the server: started in the ledger, its report imported, and all of it kept on the runner.
+  const { events } = await s.ledger();
+  expect(events).toContain("Engagement started · Shop spring");
+  expect(events.at(-1)).toMatch(/ · engagement Shop spring$/);
+  const [e] = await s.list();
+  expect(e).toMatchObject({ id: job, status: "done" });
+  expect(JSON.parse(e.result)).toEqual({ state: "done", levels: { warning: 1, note: 1 }, outside: [], stopped: null });
+  expect(kept(home, job)).toEqual(["charter.json", "egress.log", "manifest.json", "report.sarif", "run.json", "evidence"].sort());
+  // The repeat that checked the model's finding is kept beside the run it repeats, not over it.
+  expect(readdirSync(join(home, "engagements", job, "evidence")).sort()).toEqual(["001-port_scan-2.txt", "001-port_scan.txt"]);
+  expect(JSON.parse(readFileSync(join(home, "engagements", job, "run.json"), "utf8"))).toMatchObject({
+    model: "Anthropic claude-test",
+    tools: expect.arrayContaining(["port_scan"]),
+    calls: 1,
+    trace: ["port_scan · shop.example.com", "report_finding · port-8081-open on shop.example.com", "finish · summary saved"],
+    reported: [{ id: "M1", rule: "port-8081-open", again: true }],
+  });
+});
+
+it("stops within one renewal when the job is cancelled, and the ledger says it stopped", async () => {
+  const s = await setup();
+  const { job, ...held } = await s.held();
+  const lost = "Its lease was not renewed, so it was called off or ran out.";
+  // The tool runs until it is called off, as a real one does.
+  const box = fakeSandbox(async (c) => {
+    await new Promise<void>((done) => (c.signal?.aborted ? done() : c.signal?.addEventListener("abort", () => done(), { once: true })));
+    return { code: 143, output: "", stopped: "cancelled" as const };
+  });
+  const { seen, boss } = await runner(s, held, { box, env: model });
+  fake("anthropic", (n) => [[{ name: "port_scan", args: { targets: ["shop.example.com"], ports: "web" } }], []][n] as Turn);
+  // Only the renewal's clock is moved: fifteen seconds pass for it at once.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const running = boss.once();
+    while (!box.ran.length) await new Promise((done) => setTimeout(done, 10));
+    expect((await s.web.go("jobs/cancel", { job })).status).toBe(200);
+    await vi.advanceTimersByTimeAsync(15000);
+    await running;
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(seen.filter(([step]) => step === "renew")).toHaveLength(1);
+  expect(seen.find(([step]) => step === "engaged")![1]).toMatchObject({ state: "stopped", stopped: lost });
+  expect(seen.at(-1)).toMatchObject(["finish", { job, n: 0, ok: false, output: expect.stringContaining("Engagement stopped: Shop spring") }]);
+  const [e] = await s.list();
+  expect(JSON.parse(e.result)).toEqual({ state: "stopped", levels: {}, outside: [], stopped: lost });
+  const { events } = await s.ledger();
+  expect(events).toContain("Engagement stopped · Shop spring · 0 findings · " + lost);
+});
+
+it("without a model the tools walk the method by themselves, and what they find is the report", async () => {
+  const s = await setup();
+  const { job, ...held } = await s.held();
+  const box = fakeSandbox({ code: 0, output: row({ done: 10, open: 0, unanswered: 10, refused: 0 }) });
+  const { home, seen, logs, boss } = await runner(s, held, { box, env: {} });
+  await boss.once();
+  // The web ports first, then every port: two calls, and nothing else to look at.
+  expect(box.ran.map((c) => c.command.at(-2))).toEqual(["in/1.json", "in/2.json"]);
+  expect(seen.find(([step]) => step === "engaged")![1]).toMatchObject({ state: "done", levels: {}, report: { runs: [] } });
+  expect(logs[0]).toMatch(/^No model is set, so the tools run by themselves\. \(Set XENON_MODEL_PROVIDER/);
+  expect(JSON.parse(readFileSync(join(home, "engagements", job, "run.json"), "utf8"))).toMatchObject({ model: "Local rules", calls: 2 });
+  // Nothing found is an outcome: it is recorded and said in the ledger, and nothing is imported over what the workspace shows.
+  const [e] = await s.list();
+  expect(JSON.parse(e.result)).toEqual({ state: "done", levels: {}, outside: [], stopped: null });
+  expect(logs.some((l) => l.includes("could not be handed over"))).toBe(false);
+  const { events } = await s.ledger();
+  expect(events).toContain("Engagement done · Shop spring · 0 findings");
+  expect(events.some((e) => e.startsWith("Report imported"))).toBe(false);
+});
+
+it("an engagement said to be on a site of ours proves that first, as a site check does", async () => {
+  const s = await setup();
+  const { job, ...held } = await s.held("Shop spring", { authorization: { basis: "owned" } });
+  const { seen, boss } = await runner(s, held, {
+    env: {},
+    // Nothing may run before the site is proven.
+    open: async () => {
+      throw Error("Nothing may run before it is proven.");
+    },
+  });
+  await boss.once();
+  expect(seen.at(-1)).toEqual(["finish", { job, n: 0, ok: false, output: "Add shop.example.com as a site and turn its checks on first, so this runner can prove it is yours." }]);
+  // Without a used signature nothing was sent, so the server believes nothing about it.
+  expect(await s.call("engagement", { job, n: 0, progress: { phase: "starting", done: 0 } })).toEqual({ status: 409, out: { error: "This runner does not hold that step." } });
+  const { events } = await s.ledger();
+  expect(events.some((e) => e.startsWith("Engagement started"))).toBe(false);
 });

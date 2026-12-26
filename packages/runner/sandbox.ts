@@ -161,6 +161,8 @@ export function checkRules(rules: ScopeRules): ScopeRules {
 /** A network that stays open for a whole engagement: every command joins it, and the proxy keeps its decisions. */
 export type Network = {
   run(c: Command): Promise<Result>;
+  /** The proxy by its address on the network, for a tool that must be told one by hand. */
+  proxy: string;
   /** The proxy's recent decisions, as the /xenon-log JSON. */
   log(): Promise<string>;
   close(): Promise<void>;
@@ -211,8 +213,12 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
       throw Error("That list of hosts is not valid.");
     return ["ALLOW=" + hosts.join(",")];
   };
-  /** A network with no way out except a proxy told, through `env`, what may leave. One is open at a time. */
-  const gate = async (env: string[]) => {
+  /**
+   * A network with no way out except a proxy told, through `env`, what may leave. One is open at a time.
+   * With `dns`, the proxy also answers name lookups on port 53. That is tried the way a tool asks,
+   * and the address the tools are to ask comes back.
+   */
+  const gate = async (env: string[], dns = false) => {
     if (open) throw Error("Close the open scope first.");
     const name = keeper.replace("-keeper", "-proxy");
     await must([
@@ -224,21 +230,47 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
       await docker(["rm", "-f", name]);
       await docker(["network", "rm", volume]);
     };
+    let resolver = "";
     try {
       await must([
         "run", "-d", "--name", name, ...cage(id, { ...l, memory: 128, processes: 64 }),
+        // Port 53 is a privileged one, and the proxy does not run as root.
+        ...(dns ? ["--sysctl", "net.ipv4.ip_unprivileged_port_start=0"] : []),
         ...env.flatMap((e) => ["-e", e]), "--entrypoint", "node", proxyImage, "-e", proxySource,
       ], { ms: 10 * 60000 });
       await must(["network", "connect", "--alias", "proxy", volume, name]);
+      if (dns) {
+        resolver = (
+          await must(["inspect", name, "--format", `{{with index .NetworkSettings.Networks "${volume}"}}{{.IPAddress}}{{end}}`])
+        )
+          .toString()
+          .trim();
+        if (!resolver) throw Error("The proxy has no address on the engagement network.");
+        // Through Docker's own resolver, as every tool asks. A name out of scope must come back as
+        // missing, which only the proxy could have said; no answer means no tool will ever resolve one.
+        const asked = (
+          await must([
+            "run", ...cage(id, { ...l, memory: 64, processes: 16 }), "--network", volume, "--dns", resolver,
+            "--entrypoint", "node", proxyImage, "-e", `
+const r = new (require("node:dns").Resolver)();
+r.setServers(["127.0.0.11"]);
+r.resolve4("xenon-probe.invalid", (e) => { console.log(e && e.code === "ENOTFOUND" ? "up" : "down " + (e ? e.code : "answered")); process.exit(0); });
+setTimeout(() => { console.log("down timeout"); process.exit(0); }, 10000);`,
+          ])
+        )
+          .toString()
+          .trim();
+        if (asked !== "up") throw Error("The proxy does not answer name lookups. Nothing was run.");
+      }
     } catch (e) {
       await close();
       throw e;
     }
     open = close;
-    return close;
+    return { close, resolver };
   };
-  /** One command in a container of its own, on the network `net`, with `env`. */
-  const start = async (c: Command, net: string, env: Record<string, string>): Promise<Result> => {
+  /** One command in a container of its own, on the network `net`, with `env` and, perhaps, more of Docker's own arguments. */
+  const start = async (c: Command, net: string, env: Record<string, string>, own: string[] = []): Promise<Result> => {
     if (!c.command.length) throw Error("There is no command.");
     const name = volume + "-" + crypto.randomUUID().slice(0, 8);
     const limit = AbortSignal.timeout(c.ms ?? l.ms);
@@ -256,6 +288,7 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
           "-w", c.folder ? "/work/" + safePath(c.folder) : "/work",
           ...Object.entries(env).flatMap(([k, v]) => ["-e", k + "=" + v]),
           ...Object.keys(c.secrets ?? {}).flatMap((k) => ["-e", k]),
+          ...own,
           "--entrypoint", args[0], image(c.image ?? base), ...args.slice(1),
         ],
         { ms: l.life, max: c.report ? 32 << 20 : l.output, ...(c.secrets ? { env: { ...process.env, ...c.secrets } } : {}) },
@@ -306,7 +339,7 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
       await inside(["rm", "-f", "--", "./" + safePath(path)]);
     },
     async run(c: Command): Promise<Result> {
-      const close = c.network && (await gate(listEnv(c.network)));
+      const close = c.network && (await gate(listEnv(c.network))).close;
       try {
         const proxy = "http://proxy:3128";
         return await start(c, c.network ? volume : "none", {
@@ -325,9 +358,12 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
       const env = ["ALLOW=" + v.hosts.join(","), "PORTS=" + v.ports.join(",")];
       if (v.rps) env.push("RPS=" + String(v.rps));
       if (v.pinned) env.push("PIN=" + Object.entries(v.pinned).map(([n, ips]) => n + "=" + ips.join(",")).join(";"));
-      const close = await gate(env);
-      const proxy = "http://proxy:3128";
+      const { close, resolver } = await gate(env, true);
+      const proxy = "http://" + resolver + ":3128";
+      // A tool resolves names through the proxy and through nothing else, so it learns of the scope and no more.
+      const own = ["--dns", resolver];
       return {
+        proxy,
         run: (c: Command) =>
           start(c, volume, {
             HOME: "/tmp",
@@ -337,7 +373,7 @@ export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
             http_proxy: proxy,
             HTTPS_PROXY: proxy,
             https_proxy: proxy,
-          }),
+          }, own),
         log: async () =>
           (
             await must([

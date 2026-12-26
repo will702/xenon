@@ -436,7 +436,7 @@ runner.post("/:step", async (c) => {
     outside = r.outside.length ? " · CAREFUL: reached " + r.outside.length + " addresses outside its charter" : "",
     said = (r.state === "done" ? "Engagement done" : r.state === "stopped" ? "Engagement stopped" : "Engagement failed") + " · " + clean(charter.name),
     ended = (levels: object): Raised[] => [{ type: "engagement.finished", job, name: charter.name, levels, state: r.state }];
-  /** A run that broke off replaces nothing unless it found something worth keeping. */
+  /** Whether a report holds a finding worth keeping. One that holds none, or cannot be read, replaces nothing. */
   const found = (raw: unknown) => {
     try {
       return normalize(raw).report.runs.some((run) => run.results.length > 0);
@@ -444,7 +444,9 @@ runner.post("/:step", async (c) => {
       return false;
     }
   };
-  if (r.report && charter.report === "import" && (r.state === "done" || found(r.report))) {
+  // Nothing found is an outcome, and it is recorded below like any other. It is not an import:
+  // an import replaces what the workspace shows, and a clean run should not blank it.
+  if (r.report && charter.report === "import" && found(r.report)) {
     const told = droppedList.catch([]).parse(r.dropped ?? []);
     for (let i = 0; i < 5; i++) {
       // Read again every time: the report becomes the workspace's state, which may have changed meanwhile.

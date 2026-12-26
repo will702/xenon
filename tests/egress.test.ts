@@ -116,6 +116,46 @@ const get=(u)=>new Promise(r=>{const q=http.request({host:"proxy",port:3128,path
     }
   });
 
+  it("keeps what it refused when what it allowed is many times more, and counts a port nobody answers apart", async () => {
+    // What the tunnel holds open is closed at the end, so nothing keeps this test's server alive.
+    const upstream: import("node:net").Socket[] = [];
+    const server = createServer((_, res) => res.end("lab-body-here"));
+    server.on("connection", (s) => upstream.push(s));
+    server.listen(0, "0.0.0.0");
+    await new Promise((done) => server.once("listening", done));
+    const { port } = server.address() as { port: number };
+    const gw = execFileSync(
+      "docker",
+      ["run", "--rm", "node:24-slim", "node", "-e", 'require("dns").lookup("host.docker.internal",(e,a)=>{console.log(e?"":a);process.exit(e?1:0)})'],
+      { encoding: "utf8" },
+    ).trim();
+    const net = await box.scope({ hosts: ["lab.internal"], ports: [port, 1], pinned: { "lab.internal": [gw] } });
+    try {
+      const script = `
+const http=require("http");
+const ask=(method,path,host)=>new Promise(r=>{const q=http.request({host:"proxy",port:3128,method,path,headers:host?{host}:{}});q.on("connect",(a,s)=>{r(a.statusCode);s.destroy()});q.on("response",(a)=>{a.resume();a.on("end",()=>r(a.statusCode))});q.on("error",()=>r("ERR"));q.end()});
+(async()=>{console.log("refused "+await ask("CONNECT","other.internal:${port}"));console.log("closed "+await ask("CONNECT","lab.internal:1"));const codes=new Set();for(let i=0;i<520;i++)codes.add(await ask("GET","http://lab.internal:${port}/?i="+i,"lab.internal:${port}"));console.log("allowed "+[...codes].join(","));process.exit(0)})()`;
+      const { output } = await net.run({ command: ["node", "-e", script] });
+      const out = output.trim().split("\n");
+      expect(out).toEqual(["refused 403", "closed 502", "allowed 200"]);
+      const j = JSON.parse(await net.log());
+      // More was allowed than the log holds, and the one refusal is still in it: it is what a person looks for afterwards.
+      expect(j.allowed).toBe(520);
+      expect(j.blocked).toBe(1);
+      expect(j.lines).toHaveLength(500);
+      expect(j.lines.filter((l: { ok: boolean }) => !l.ok)).toMatchObject([{ host: "other.internal", port, ok: false, why: "that host is not in scope" }]);
+      // A port nobody answers was neither let through nor refused, so it is only counted.
+      expect(j.failed).toBe(1);
+      expect(j.lines.every((l: { why: string }) => l.why !== "could not connect")).toBe(true);
+      // Twenty-one lines went to make room, and every one of them was of what was allowed.
+      expect(j.lines.filter((l: { ok: boolean }) => l.ok)).toHaveLength(499);
+    } finally {
+      await net.close();
+      for (const s of upstream) s.destroy();
+      await new Promise((done) => server.close(done));
+    }
+  }, 60000);
+
   it("forwards an absolute-URI request in scope and refuses one out of scope", async () => {
     const net = await box.scope({ hosts: ["example.com"], ports: [80] });
     try {
@@ -160,15 +200,122 @@ const get=(u)=>new Promise(r=>{const q=http.request({host:"proxy",port:3128,path
     try {
       const script = `
 const http=require("http");
+const dns=require("dns").promises;
+const name=async(h)=>dns.lookup(h).then((a)=>a.address,(e)=>"ERR "+e.code);
 const get=(u)=>new Promise(r=>{const q=http.request({host:"proxy",port:3128,path:u,method:"GET"});q.on("response",async(a)=>{let b="";for await(const c of a)b+=c;r(a.statusCode+" "+b.slice(0,40).replace(/\\s+/g," "))});q.on("error",e=>r("ERR "+e.code));q.end()});
 const via=(t)=>new Promise(r=>{const q=http.request({host:"proxy",port:3128,method:"CONNECT",path:t});q.on("connect",(a,s)=>{r(t+" "+a.statusCode);s.destroy()});q.on("error",e=>r(t+" ERR"));q.end()});
-(async()=>{console.log(await get("http://lab.internal:${port}/"));console.log(await via("example.com:443"));process.exit(0)})()`;
+// One connection to the proxy, and so one to the lab, carrying every request in turn.
+const kept=new http.Agent({keepAlive:true,maxSockets:1});
+const again=async(n)=>{const codes=[];for(let i=0;i<n;i++)codes.push(await new Promise(r=>{const q=http.request({host:"proxy",port:3128,path:"http://lab.internal:${port}/?i="+i,method:"GET",agent:kept},(a)=>{a.resume();a.on("end",()=>r(a.statusCode));a.on("error",()=>r("ERR"))});q.on("error",e=>r("ERR "+e.code));q.end()}));return codes.join(",")};
+(async()=>{console.log("kept "+await again(8));console.log("lab.internal "+await name("lab.internal"));console.log(await get("http://lab.internal:${port}/"));console.log(await via("${gw}:${port}"));console.log("example.com "+await name("example.com"));console.log(await via("example.com:443"));process.exit(0)})()`;
       const { output } = await net.run({ command: ["node", "-e", script] });
+      // A tool that keeps its connection gets every page, not only the first.
+      expect(output).toContain("kept " + Array(8).fill("200").join(","));
+      // A pinned name resolves, inside the sandbox, to its pin and to nothing else.
+      expect(output).toContain("lab.internal " + gw);
       expect(output).toContain("lab-body-here");
+      // So a tool that dials the address it was told is still reaching the same place.
+      expect(output).toContain(`${gw}:${port} 200`);
+      // A name in scope without a pin is not resolved at all, nor dialled.
+      expect(output).toContain("example.com ERR ENOTFOUND");
       expect(output).toContain("example.com:443 403");
     } finally {
       await net.close();
       server.close();
+    }
+  });
+
+  it("lets go of a request whose head never ends in seconds, and keeps a connection for a tool that comes back to it", async () => {
+    // What the lab holds open is closed at the end, so nothing keeps this test's server alive.
+    const upstream: import("node:net").Socket[] = [];
+    const server = createServer((_, res) => res.end("lab-body-here"));
+    server.on("connection", (s) => upstream.push(s));
+    server.listen(0, "0.0.0.0");
+    await new Promise((done) => server.once("listening", done));
+    const { port } = server.address() as { port: number };
+    const gw = execFileSync(
+      "docker",
+      ["run", "--rm", "node:24-slim", "node", "-e", 'require("dns").lookup("host.docker.internal",(e,a)=>{console.log(e?"":a);process.exit(e?1:0)})'],
+      { encoding: "utf8" },
+    ).trim();
+    const net = await box.scope({ hosts: ["lab.internal"], ports: [port], pinned: { "lab.internal": [gw] } });
+    try {
+      const script = `
+const net=require("net");
+const at="http://lab.internal:${port}";
+const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
+// Sent by hand, as a scanner writes some: a request line and a header, and no end to its head.
+const unfinished=()=>new Promise(r=>{const t=Date.now();const s=net.connect({host:"proxy",port:3128},()=>s.write("GET "+at+"/x HTTP/1.0\\r\\nX: 1\\r\\n"));let b="";s.on("data",d=>b+=d);s.on("error",()=>r("ERR"));s.on("close",()=>r((b.split("\\r\\n")[0]||"closed with nothing")+" after "+(Date.now()-t)+" ms"));setTimeout(()=>{s.destroy();r("HELD after "+(Date.now()-t)+" ms")},20000)});
+// One connection, two requests, with a wait between them longer than a short keep-alive.
+let held;
+const kept=(path)=>new Promise(r=>{let b="";const go=d=>{b+=d;if(b.includes("\\r\\n\\r\\n")){s.off("data",go);r(b.split("\\r\\n")[0]+" "+b.split("\\r\\n\\r\\n")[1].length)}};const s=held||(held=net.connect({host:"proxy",port:3128}));s.on("error",()=>r("ERR"));setTimeout(()=>r("no answer"),12000);s.on("data",go);s.write("GET "+at+"/"+path+" HTTP/1.1\\r\\nHost: lab.internal:${port}\\r\\n\\r\\n")});
+(async()=>{console.log("unfinished "+await unfinished());console.log("first "+await kept("first"));await wait(8000);console.log("later "+await kept("later"));held.destroy()})();`;
+      const { output } = await net.run({ command: ["node", "-e", script] });
+      // In seconds, not the minute a server waits by default: on such a request every worker of a scanner would sit.
+      expect(output).toMatch(/^unfinished HTTP\/1\.1 40[08] [A-Za-z ]+ after \d+ ms$/m);
+      expect(Number(output.match(/after (\d+) ms/)![1])).toBeLessThan(15000);
+      // The tool's connection was still there eight seconds later: kept longer than Node's five seconds, for a tool that pauses between requests.
+      expect(output).toContain("first HTTP/1.1 200 OK 13");
+      expect(output).toContain("later HTTP/1.1 200 OK 13");
+    } finally {
+      await net.close();
+      for (const s of upstream) s.destroy();
+      await new Promise((done) => server.close(done));
+    }
+  }, 60000);
+
+  it("answers a tunnel request with more than a status line, so a raw client that looks ahead does not wait", async () => {
+    // What the tunnel holds open is closed at the end, so nothing keeps this test's server alive.
+    const upstream: import("node:net").Socket[] = [];
+    const server = createServer((_, res) => res.end("lab-body-here"));
+    server.on("connection", (s) => upstream.push(s));
+    server.listen(0, "0.0.0.0");
+    await new Promise((done) => server.once("listening", done));
+    const { port } = server.address() as { port: number };
+    const gw = execFileSync(
+      "docker",
+      ["run", "--rm", "node:24-slim", "node", "-e", 'require("dns").lookup("host.docker.internal",(e,a)=>{console.log(e?"":a);process.exit(e?1:0)})'],
+      { encoding: "utf8" },
+    ).trim();
+    const net = await box.scope({ hosts: ["lab.internal"], ports: [port], pinned: { "lab.internal": [gw] } });
+    try {
+      const script = `
+const net=require("net");
+// As the scanner's own client reads it: the status line, then five bytes looked ahead for a second status line, then the end of the head. Its request is written only after that.
+const raw=()=>new Promise(r=>{const t=Date.now();let b="";const s=net.connect({host:"proxy",port:3128},()=>s.write("CONNECT lab.internal:${port} HTTP/1.1\\r\\n\\r\\n"));const go=d=>{b+=d;if(!b.includes("\\n"))return;const rest=b.slice(b.indexOf("\\n")+1);if(rest.length<5||!rest.includes("\\r\\n\\r\\n"))return;s.off("data",go);const ms=Date.now()-t;let a="";const back=d=>{a+=d;if(a.includes("\\r\\n\\r\\n")){s.off("data",back);s.destroy();r(b.split("\\r\\n")[0]+" +"+rest.length+" after "+ms+" ms, then "+a.split("\\r\\n\\r\\n")[1].length)}};s.on("data",back);s.write("GET / HTTP/1.1\\r\\nHost: lab.internal:${port}\\r\\n\\r\\n")};s.on("data",go);s.on("error",()=>r("ERR"));setTimeout(()=>{s.destroy();r("HELD")},8000)});
+(async()=>{console.log(await raw());process.exit(0)})()`;
+      const { output } = await net.run({ command: ["node", "-e", script] });
+      // In a moment, not when the target gave up on the tunnel: each of the scanner's hand-written requests would otherwise hold a worker for a minute, and be tried again.
+      expect(output).toMatch(/^HTTP\/1\.1 200 [A-Za-z ]+ \+\d+ after \d+ ms, then 13$/m);
+      expect(Number(output.match(/after (\d+) ms, then/)![1])).toBeLessThan(3000);
+    } finally {
+      await net.close();
+      for (const s of upstream) s.destroy();
+      await new Promise((done) => server.close(done));
+    }
+  }, 60000);
+
+  it("answers name lookups itself, for names in scope only, and refuses any other way out", async () => {
+    const net = await box.scope({ hosts: ["*.example.com", "missing.example"], ports: [443], pinned: { "example.com": ["93.184.216.34"] } });
+    try {
+      const script = `
+const dns=require("dns").promises, http=require("http"), net=require("net");
+const ask=(h)=>dns.lookup(h,{all:true}).then((a)=>a.map((x)=>x.address).join(","),(e)=>"ERR "+e.code);
+const direct=(h,p)=>new Promise(r=>{const s=net.connect({host:h,port:p});s.setTimeout(4000,()=>{s.destroy();r("TIMEOUT")});s.on("error",e=>r("ERR "+e.code));s.on("connect",()=>{s.destroy();r("CONNECTED")})});
+(async()=>{for(const h of ["example.com","www.example.com","missing.example","registry.npmjs.org","notexample.com"])console.log(h+" "+await ask(h));console.log("direct "+await direct("www.example.com",443));console.log("direct "+await direct("93.184.216.34",443));process.exit(0)})()`;
+      const { output } = await net.run({ command: ["node", "-e", script] });
+      const out = output.trim().split("\n");
+      const line = (h: string) => out.find((l) => l.startsWith(h + " "))?.slice(h.length + 1);
+      // A pinned name is answered at its pin, without asking anyone.
+      expect(line("example.com")).toBe("93.184.216.34");
+      // A name under a wildcard is resolved by the proxy, to public addresses only.
+      expect(line("www.example.com")).toMatch(/^\d+\.\d+\.\d+\.\d+(,\d+\.\d+\.\d+\.\d+)*$/);
+      // Everything else does not exist: a name in scope without a pin as much as a name out of scope.
+      for (const h of ["missing.example", "registry.npmjs.org", "notexample.com"]) expect(line(h), h).toBe("ERR ENOTFOUND");
+      // And knowing an address is of no use: the network has no way out but the proxy.
+      expect(out.filter((l) => l.startsWith("direct ")).map((l) => l.split(" ")[1])).toEqual(["ERR", "ERR"]);
+    } finally {
+      await net.close();
     }
   });
 
