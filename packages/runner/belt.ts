@@ -2,9 +2,8 @@ import { z } from "zod";
 import { covers, ports as opened, web, type Charter, type Intensity } from "./charter.ts";
 import { clip, entry, type Entry } from "../reports/sarif.ts";
 import { redact } from "../reports/index.ts";
-import { exec } from "./exec.ts";
 import { held, keep, have as stashed, type Stash } from "./stash.ts";
-import { pull, type Command, type Network, type Sandbox } from "./sandbox.ts";
+import { here, pull, type Command, type Network, type Sandbox } from "./sandbox.ts";
 import { leaks, places, telling } from "./words.ts";
 import type { Tool } from "../providers/types.ts";
 /**
@@ -842,9 +841,6 @@ const missing = async (n: Name, home: string, here: (image: string) => Promise<b
     ...(need?.images ? (await Promise.all(need.images.map(here))).flatMap((ok, i) => (ok ? [] : [need.images![i]])) : []),
   ];
 };
-const here =
-  (image: string): Promise<boolean> =>
-  exec("docker", ["image", "inspect", image], { ms: 30000 }).then((r) => r.code === 0, () => false);
 /**
  * What this machine can run of the belt, checked rather than assumed: every image a tool needs
  * is here, and its stashed file is here and what its hash says.

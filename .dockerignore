@@ -9,3 +9,5 @@ docs
 *.md
 Dockerfile
 docker-compose.yml
+# The images of the runner's MCP servers are built from a checkout, not into the server's image.
+docker

@@ -19,14 +19,29 @@ const isPublic = ${isPublic.toString()};
 // One line per decision on stdout, and the last 500 kept for /xenon-log. An address that could not be
 // connected to is counted apart: it was neither let through nor refused, as a closed port is in a scan of
 // every port, and ten thousand of those would leave no room for anything else. What was refused is the
-// evidence a person looks for afterwards, so no line of what was allowed pushes one of those out.
-const lines = [], counts = { allowed: 0, blocked: 0, failed: 0 };
+// evidence a person looks for afterwards, so no line of what was allowed pushes one of those out, and
+// the same refusal made again is one line that says how many times: a browser asks its maker for a
+// dozen services on every start, and each of those would be a line.
+const lines = [], again = new Map(), counts = { allowed: 0, blocked: 0, failed: 0 };
 const note = (host, port, ok, why) => {
   const failed = !ok && why === "could not connect";
   counts[failed ? "failed" : ok ? "allowed" : "blocked"]++;
   if (!failed) {
-    lines.push({ at: Date.now(), host, port, ok, why });
-    if (lines.length > 500) lines.splice(Math.max(0, lines.findIndex((l) => l.ok)), 1);
+    const key = ok ? "" : host + ":" + port + " " + why, had = key && again.get(key);
+    if (had) {
+      had.n = (had.n ?? 1) + 1;
+      had.at = Date.now();
+    } else {
+      const line = { at: Date.now(), host, port, ok, why };
+      lines.push(line);
+      if (key) again.set(key, line);
+      if (lines.length > 500) {
+        // The oldest of what was allowed; when there is none, the oldest of all.
+        const i = lines.findIndex((l) => l.ok);
+        const gone = lines.splice(Math.max(0, i), 1)[0];
+        if (!gone.ok) again.delete(gone.host + ":" + gone.port + " " + gone.why);
+      }
+    }
   }
   console.log((ok ? "allow " : failed ? "fail " : "block ") + host + ":" + port + (ok ? "" : " " + why));
 };

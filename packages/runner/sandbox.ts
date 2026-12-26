@@ -95,6 +95,9 @@ const image = (name: string) => {
   if (!/^[a-z0-9][\w./:@-]{0,200}$/i.test(name)) throw Error("That image name is not valid.");
   return name;
 };
+/** Whether an image is on this machine, asked of Docker only: nothing is asked for from anywhere. */
+export const here = (image: string): Promise<boolean> =>
+  exec("docker", ["image", "inspect", image], { ms: 30000 }).then((r) => r.code === 0, () => false);
 /** Offline is fine when the image is already here. */
 export async function pull(name: string) {
   if (!(await docker(["image", "inspect", image(name)])).code) return;
@@ -165,6 +168,11 @@ export type Network = {
   proxy: string;
   /** The proxy's recent decisions, as the /xenon-log JSON. */
   log(): Promise<string>;
+  /**
+   * A server that stays up while the network does and talks over its input and output, started by the
+   * caller as a process from `command`. It is caged as every command is, and has no workspace to write to.
+   */
+  serve(c: Command): Promise<{ command: string[]; kill(): Promise<void> }>;
   close(): Promise<void>;
 };
 export async function openSandbox(base: string, limits: Partial<Limits> = {}) {
@@ -360,20 +368,36 @@ setTimeout(() => { console.log("down timeout"); process.exit(0); }, 10000);`,
       if (v.pinned) env.push("PIN=" + Object.entries(v.pinned).map(([n, ips]) => n + "=" + ips.join(",")).join(";"));
       const { close, resolver } = await gate(env, true);
       const proxy = "http://" + resolver + ":3128";
-      // A tool resolves names through the proxy and through nothing else, so it learns of the scope and no more.
-      const own = ["--dns", resolver];
+    // A tool resolves names through the proxy and through nothing else, so it learns of the scope and no more.
+    const own = ["--dns", resolver];
+    // What every container on this network is told: home in memory, no questions asked, and one way out.
+    const inside = (extra: Record<string, string> = {}) => ({
+      HOME: "/tmp",
+      CI: "1",
+      ...extra,
+      HTTP_PROXY: proxy,
+      http_proxy: proxy,
+      HTTPS_PROXY: proxy,
+      https_proxy: proxy,
+    });
       return {
         proxy,
-        run: (c: Command) =>
-          start(c, volume, {
-            HOME: "/tmp",
-            CI: "1",
-            ...c.env,
-            HTTP_PROXY: proxy,
-            http_proxy: proxy,
-            HTTPS_PROXY: proxy,
-            https_proxy: proxy,
-          }, own),
+        run: (c: Command) => start(c, volume, { ...inside(c.env) }, own),
+        serve: async (c: Command) => {
+          if (!c.command.length) throw Error("There is no command.");
+          const name = volume + "-" + crypto.randomUUID().slice(0, 8);
+          return {
+            command: [
+              "docker", "run", "-i", "--name", name, ...cage(id, l),
+              "--network", volume,
+              "-w", "/tmp",
+              ...Object.entries(inside(c.env)).flatMap(([k, v]) => ["-e", k + "=" + v]),
+              ...own,
+              "--entrypoint", c.command[0], image(c.image ?? base), ...c.command.slice(1),
+            ],
+            kill: () => docker(["rm", "-f", name]).then(() => {}, () => {}),
+          };
+        },
         log: async () =>
           (
             await must([

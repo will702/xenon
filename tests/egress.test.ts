@@ -134,16 +134,17 @@ const get=(u)=>new Promise(r=>{const q=http.request({host:"proxy",port:3128,path
       const script = `
 const http=require("http");
 const ask=(method,path,host)=>new Promise(r=>{const q=http.request({host:"proxy",port:3128,method,path,headers:host?{host}:{}});q.on("connect",(a,s)=>{r(a.statusCode);s.destroy()});q.on("response",(a)=>{a.resume();a.on("end",()=>r(a.statusCode))});q.on("error",()=>r("ERR"));q.end()});
-(async()=>{console.log("refused "+await ask("CONNECT","other.internal:${port}"));console.log("closed "+await ask("CONNECT","lab.internal:1"));const codes=new Set();for(let i=0;i<520;i++)codes.add(await ask("GET","http://lab.internal:${port}/?i="+i,"lab.internal:${port}"));console.log("allowed "+[...codes].join(","));process.exit(0)})()`;
+(async()=>{console.log("refused "+await ask("CONNECT","other.internal:${port}"));console.log("closed "+await ask("CONNECT","lab.internal:1"));const codes=new Set();for(let i=0;i<520;i++)codes.add(await ask("GET","http://lab.internal:${port}/?i="+i,"lab.internal:${port}"));console.log("allowed "+[...codes].join(","));for(let i=0;i<5;i++)await ask("CONNECT","other.internal:${port}");console.log("refused again five times "+await ask("CONNECT","other.internal:${port}"));process.exit(0)})()`;
       const { output } = await net.run({ command: ["node", "-e", script] });
       const out = output.trim().split("\n");
-      expect(out).toEqual(["refused 403", "closed 502", "allowed 200"]);
+      expect(out).toEqual(["refused 403", "closed 502", "allowed 200", "refused again five times 403"]);
       const j = JSON.parse(await net.log());
-      // More was allowed than the log holds, and the one refusal is still in it: it is what a person looks for afterwards.
+      // More was allowed than the log holds, and the refusal is still in it: it is what a person looks for afterwards.
       expect(j.allowed).toBe(520);
-      expect(j.blocked).toBe(1);
+      expect(j.blocked).toBe(7);
       expect(j.lines).toHaveLength(500);
-      expect(j.lines.filter((l: { ok: boolean }) => !l.ok)).toMatchObject([{ host: "other.internal", port, ok: false, why: "that host is not in scope" }]);
+      // Seven refusals of one address are one line, and it says how many times.
+      expect(j.lines.filter((l: { ok: boolean }) => !l.ok)).toMatchObject([{ host: "other.internal", port, ok: false, why: "that host is not in scope", n: 7 }]);
       // A port nobody answers was neither let through nor refused, so it is only counted.
       expect(j.failed).toBe(1);
       expect(j.lines.every((l: { why: string }) => l.why !== "could not connect")).toBe(true);

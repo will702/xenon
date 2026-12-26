@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { Intensity } from "./charter.ts";
 import type { Tool } from "../providers/types.ts";
 import { redactCode } from "../reports/index.ts";
 
@@ -17,6 +18,8 @@ export type McpServer = {
   max?: number;
   /** Whether a tool may be offered, called with `<name>__<tool>`. Default deny: whatever this refuses is neither offered nor callable. */
   allow: (tool: string) => boolean;
+  /** The lowest intensity of an engagement that may call a tool. Every tool, when not said. */
+  least?: (tool: string) => Intensity;
 };
 
 /** The tools of one running MCP server and the way to call them. */
@@ -63,8 +66,11 @@ const fit = (value: unknown, max: number): unknown => {
   return clip(clean, max);
 };
 
-/** Starts an MCP server as a process, learns its tools and returns the way to call them. */
-export async function openMcp(s: McpServer, o: { signal?: AbortSignal } = {}): Promise<McpSession> {
+/**
+ * Starts an MCP server as a process, learns its tools and returns the way to call them.
+ * With `keep`, a picture or other binary an answer holds is given to it, and what it returns says where.
+ */
+export async function openMcp(s: McpServer, o: { signal?: AbortSignal; keep?: (mime: string, bytes: Buffer) => string } = {}): Promise<McpSession> {
   if (!namePattern.test(s.name))
     throw Error('"' + s.name + '" is not a valid MCP server name: lower-case letters, digits and dashes.');
   if (!Array.isArray(s.command) || !s.command.length || !s.command.every((c) => typeof c === "string"))
@@ -137,18 +143,14 @@ export async function openMcp(s: McpServer, o: { signal?: AbortSignal } = {}): P
       // Pictures and other binaries stay behind: only their size travels.
       const media = pieces
         .filter((p) => p.type !== "text")
-        .map((p) => ({
-          type: String(p.type ?? ""),
-          mime: typeof p.mimeType === "string"
-            ? p.mimeType
-            : typeof p.resource?.mimeType === "string"
-              ? p.resource.mimeType
-              : "",
-          bytes: Buffer.from(
+        .map((p) => {
+          const mime = typeof p.mimeType === "string" ? p.mimeType : typeof p.resource?.mimeType === "string" ? p.resource.mimeType : "";
+          const bytes = Buffer.from(
             typeof p.data === "string" ? p.data : typeof p.resource?.blob === "string" ? p.resource.blob : "",
             "base64",
-          ).byteLength,
-        }));
+          );
+          return { type: String(p.type ?? ""), mime, bytes: bytes.byteLength, ...(o.keep && bytes.length ? { kept: o.keep(mime, bytes) } : {}) };
+        });
       const value = out.structuredContent !== undefined
         ? out.structuredContent
         : (() => {

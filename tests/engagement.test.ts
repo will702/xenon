@@ -2,17 +2,23 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { handed, pentest } from "../packages/agent/engage.ts";
 import { openEngagement, type Engagement } from "../packages/runner/engage.ts";
+import { openMcp, type McpServer } from "../packages/runner/mcp.ts";
+import { browser, hands, servers, type Server } from "../packages/runner/servers.ts";
 import { images, type Name } from "../packages/runner/belt.ts";
 import { charter, type Charter } from "../packages/runner/charter.ts";
-import { available, pull, type Command, type Result, type ScopeRules } from "../packages/runner/sandbox.ts";
+import { available, here, pull, type Command, type Result, type ScopeRules } from "../packages/runner/sandbox.ts";
 import { sha256 } from "../packages/shared/seal.ts";
 import { fake, type Turn } from "./fakes.ts";
 import { lab } from "./lab.ts";
 import { fakeSandbox } from "./session-fake.ts";
 
 const problem = await available();
+// Whether the browser's image was built here: it is not pulled, `xenon runner belt --get` builds it.
+const chromeHere = !problem && (await here(servers.chrome.image));
 afterEach(() => vi.unstubAllGlobals());
 const made = (extra: object = {}): Charter =>
   charter.parse({
@@ -30,7 +36,7 @@ const session = async (c: Charter, answer: Result | ((c: Command) => Result | Pr
   const home = mkdtempSync(join(tmpdir(), "xenon-engagement-"));
   tops.push(home);
   const f = fakeSandbox(answer);
-  const s = await openEngagement(c, { home, job: "job-1", rules, open: async () => f.sandbox, ...o });
+  const s = await openEngagement(c, { home, job: "job-1", rules, open: async () => f.sandbox, servers: [], ...o });
   try {
     await test(s, f, home);
   } finally {
@@ -254,6 +260,134 @@ it("keeps everything on this machine, where only this user can read it, with a h
   });
 });
 
+/**
+ * A browser for the session tests, in place of Chrome DevTools' server: what it offers, what it
+ * answers, and whether it was ended. A screenshot is answered with a picture, given to the session as the
+ * real client would give it.
+ */
+const chrome = (o: { tools?: string[]; fail?: boolean } = {}) => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  const all = o.tools ?? ["navigate_page", "take_snapshot", "take_screenshot", "click", "evaluate_script"];
+  const state = { started: 0, asked: [] as [string, unknown][], killed: 0, closed: 0, pointed: undefined as unknown, image: "" };
+  const seams = {
+    images: () => ({ chrome: "xenon/chrome:test", rea: "xenon/rea:test" }),
+    browser: (async (net: unknown, _c: unknown, image: string) => {
+      state.started++;
+      state.pointed = net;
+      state.image = image;
+      return {
+        server: { name: "chrome", command: ["docker", "run", "-i", image], allow: (t: string) => all.includes(t), least: (t: string) => (hands.has(t) ? "intrusive" : "standard") },
+        kill: async () => void state.killed++,
+      };
+    }) as unknown as typeof browser,
+    mcp: (async (s: McpServer, o?: { keep?: (mime: string, bytes: Buffer) => string }) => {
+      if (o2.fail) throw Error("chrome did not start.");
+      return {
+        tools: s.allow("navigate_page")
+          ? ["navigate_page", "take_snapshot", "take_screenshot", "click", "evaluate_script", "upload_file"].filter((t) => s.allow(t)).map((name) => ({ name: "chrome__" + name, description: name, parameters: { type: "object" } }))
+          : [],
+        async call(name: string, args: unknown) {
+          const tool = name.slice("chrome__".length);
+          state.asked.push([tool, args]);
+          if (!s.allow(tool)) return { error: "not allowed: " + tool };
+          if (tool === "take_screenshot") return { answer: "Took a screenshot of the current page's viewport.", media: [{ type: "image", mime: "image/png", bytes: png.length, kept: o?.keep?.("image/png", png) ?? "" }] };
+          if (tool === "take_snapshot") return { answer: '## Latest page snapshot\nuid=1_1 link "Search" url="http://shop.example.com/search?q=xenon"\n' };
+          return { answer: "Successfully navigated." };
+        },
+        async close() {
+          state.closed++;
+        },
+      };
+    }) as unknown as typeof openMcp,
+  };
+  const o2 = { fail: o.fail ?? false };
+  return { state, seams, servers: ["chrome"] as Server[] };
+};
+
+it("runs the browser on the engagement's network, offers its tools at the intensity signed, and keeps what it answers", async () => {
+  const f0 = chrome();
+  await session(made({ intensity: "standard", excludedPaths: ["/admin"] }), { code: 0, output: "" }, { ...told, ...f0.seams, servers: f0.servers }, async (s) => {
+    // Started on the engagement's own network, with the image this machine is said to have.
+    expect(f0.state.started).toBe(1);
+    expect(f0.state.image).toBe("xenon/chrome:test");
+    // Looking is standard. Sending input, and a script run in the page, are intrusive: not even offered.
+    expect(s.names).toEqual(["port_scan", "chrome__navigate_page", "chrome__take_snapshot", "chrome__take_screenshot"]);
+    expect(s.tools.find((t) => t.name === "chrome__take_snapshot")?.description).toBe("take_snapshot");
+    expect(await s.call("chrome__click", { uid: "1" })).toEqual({ error: "not allowed: chrome__click" });
+    expect(await s.call("chrome__upload_file", { uid: "1" })).toEqual({ error: "not allowed: chrome__upload_file" });
+    // Pointed by hand, so checked by hand: nowhere the charter does not cover.
+    expect(await s.call("chrome__navigate_page", { url: "https://other.example.net/" })).toEqual({ error: "other.example.net is not among the targets of this engagement." });
+    expect(await s.call("chrome__navigate_page", { url: "http://shop.example.com/admin/users" })).toEqual({ error: "That path is excluded from this engagement." });
+    expect(f0.state.asked).toEqual([]);
+    expect(s.evidence()).toEqual([]);
+    expect(await s.call("chrome__navigate_page", { type: "url", url: "http://shop.example.com/" })).toMatchObject({ call: "1", took: expect.any(Number), answer: "Successfully navigated." });
+    const shot = (await s.call("chrome__take_screenshot", {})) as { call: string; answer: string; media: { kept: string }[] };
+    expect(shot).toMatchObject({ call: "2", answer: "Took a screenshot of the current page's viewport.", media: [{ type: "image", mime: "image/png", kept: "1.png" }] });
+    const kept = s.evidence();
+    expect(kept.map((e) => [e.n, e.tool, e.hosts, e.code])).toEqual([
+      [1, "chrome__navigate_page", ["shop.example.com"], 0],
+      [2, "chrome__take_screenshot", [], 0],
+    ]);
+    // The picture is the bytes the server sent, whole, and only on this machine.
+    expect(kept[1].files?.[0].mime).toBe("image/png");
+    expect(kept[1].files?.[0].bytes.length).toBe(70);
+    expect(JSON.parse(kept[1].shown)).toMatchObject({ answer: "Took a screenshot of the current page's viewport." });
+    // A server's tool is not a tool of the belt: it finds nothing for the harvest by itself.
+    expect(s.harvest()).toEqual([]);
+  });
+  // Ended for good: removed first, then asked to close.
+  expect(f0.state).toMatchObject({ killed: 1, closed: 1 });
+});
+
+it("at intrusive the browser may send input; at passive it is not started at all", async () => {
+  const full = chrome();
+  await session(made({ intensity: "intrusive" }), { code: 0, output: "" }, { ...told, ...full.seams, servers: full.servers }, async (s) => {
+    expect(s.names).toEqual(["port_scan", "chrome__navigate_page", "chrome__take_snapshot", "chrome__take_screenshot", "chrome__click", "chrome__evaluate_script"]);
+    expect(await s.call("chrome__click", { uid: "1_3" })).toMatchObject({ call: "1", answer: "Successfully navigated." });
+    expect(full.state.asked).toEqual([["click", { uid: "1_3" }]]);
+  });
+  const none = chrome();
+  await session(made({ intensity: "passive" }), { code: 0, output: "" }, { ...told, ...none.seams, servers: none.servers }, async (s) => {
+    expect(none.state.started).toBe(0);
+    expect(s.names).toEqual(["port_scan"]);
+    expect(await s.call("chrome__navigate_page", {})).toEqual({ error: "not allowed: chrome__navigate_page" });
+  });
+});
+
+it("goes on without the browser when it cannot be started, and says so", async () => {
+  const log = vi.fn();
+  const broken = chrome({ fail: true });
+  await session(made(), { code: 0, output: "" }, { ...told, ...broken.seams, servers: broken.servers, log }, async (s) => {
+    expect(s.names).toEqual(["port_scan"]);
+    expect(await s.call("chrome__navigate_page", {})).toEqual({ error: "not allowed: chrome__navigate_page" });
+    expect(await s.call("port_scan", scan)).toMatchObject({ call: "1" });
+  });
+  expect(log).toHaveBeenCalledWith("The browser did not start: chrome did not start.");
+});
+
+it("keeps a screenshot with the evidence, as the bytes it was, and names it in the manifest", async () => {
+  const f0 = chrome();
+  const home = mkdtempSync(join(tmpdir(), "xenon-engagement-"));
+  tops.push(home);
+  const f = fakeSandbox({ code: 0, output: ports });
+  const s = await openEngagement(made(), { home, job: "job-42", rules, open: async () => f.sandbox, ...told, ...f0.seams, servers: f0.servers });
+  try {
+    await s.call("chrome__take_screenshot", {});
+    const dir = await s.save("{}", await s.egress(), { a: 1 });
+    const names = readdirSync(join(dir, "evidence")).sort();
+    expect(names).toEqual(["001-chrome__take_screenshot-1.png", "001-chrome__take_screenshot.txt"]);
+    const bytes = readFileSync(join(dir, "evidence", names[0]));
+    expect(createHash("sha256").update(bytes).digest("hex")).toBe(createHash("sha256").update(s.evidence()[0].files![0].bytes).digest("hex"));
+    const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as { evidence: { file: string; sha256: string }[] };
+    // The words first, then the picture that goes with them.
+    expect(manifest.evidence.map((m) => m.file)).toEqual(["evidence/001-chrome__take_screenshot.txt", "evidence/001-chrome__take_screenshot-1.png"]);
+    expect(manifest.evidence.find((m) => m.file === "evidence/" + names[0])?.sha256).toBe(createHash("sha256").update(bytes).digest("hex"));
+    expect(statSync(join(dir, "evidence", names[0])).mode & 0o777).toBe(0o600);
+  } finally {
+    await s.close();
+  }
+});
+
 describe.skipIf(problem)("an engagement on a real sandbox", { timeout: 300000 }, () => {
   let site: ReturnType<typeof lab> | undefined;
   // Brought beforehand, as a runner does: an engagement itself fetches nothing.
@@ -265,7 +399,7 @@ describe.skipIf(problem)("an engagement on a real sandbox", { timeout: 300000 },
   afterAll(() => site?.stop());
   const c = (extra: object = {}) => charter.parse({ ...made(), targets: [{ kind: "host", host: "lab.example.com" }], rps: 50, ...extra });
   const open = (home: string, o: object = {}, charter = c()) =>
-    openEngagement(charter, { home, job: "job-live", ms: 120000, resolve: async () => [site!.ip], lab: [site!.ip], ...o });
+    openEngagement(charter, { home, job: "job-live", ms: 120000, resolve: async () => [site!.ip], lab: [site!.ip], servers: [], ...o });
   const home = () => {
     const dir = mkdtempSync(join(tmpdir(), "xenon-engagement-"));
     tops.push(dir);
@@ -356,4 +490,46 @@ describe.skipIf(problem)("an engagement on a real sandbox", { timeout: 300000 },
       await late.close();
     }
   });
+
+  // Only where the browser's image was built, as it is not pulled: `xenon runner belt --get` builds it.
+  it.skipIf(!chromeHere)("a real browser loads a page of the lab through the proxy, is kept as evidence, and cannot leave the charter", async () => {
+    const log: string[] = [];
+    const s = await open(home(), { servers: ["chrome"], log: (l: string) => log.push(l) }, c({ intensity: "standard", excludedPaths: ["/admin"] }));
+    try {
+      expect(s.names.filter((n) => n.startsWith("chrome__")).sort()).toEqual([
+        "chrome__close_page", "chrome__emulate", "chrome__get_console_message", "chrome__get_network_request", "chrome__list_console_messages",
+        "chrome__list_network_requests", "chrome__list_pages", "chrome__navigate_page", "chrome__new_page", "chrome__resize_page", "chrome__select_page",
+        "chrome__take_screenshot", "chrome__take_snapshot", "chrome__wait_for",
+      ]);
+      // The first call starts the browser and loads the page: in seconds, not minutes.
+      expect(await s.call("chrome__navigate_page", { type: "url", url: "http://lab.example.com:8081/" })).toMatchObject({ call: "1", answer: expect.stringContaining("Xenon lab for the test suite") });
+      expect(((await s.call("chrome__take_snapshot", {})) as { answer: string }).answer).toContain('link "Search" url="http://lab.example.com:8081/search?q=xenon"');
+      const shot = (await s.call("chrome__take_screenshot", {})) as { media: { type: string; mime: string; bytes: number; kept: string }[] };
+      expect(shot.media).toEqual([{ type: "image", mime: "image/png", bytes: expect.any(Number), kept: "1.png" }]);
+      expect(shot.media[0].bytes).toBeGreaterThan(1000);
+      expect(s.evidence().at(-1)!.files![0].bytes.subarray(1, 4).toString()).toBe("PNG");
+      // What a page sent and what it failed on is there to read.
+      expect(((await s.call("chrome__list_network_requests", {})) as { answer: string }).answer).toContain("GET http://lab.example.com:8081/ [200]");
+      // The page's own way out of the charter ends at the proxy, and a direct one is refused before the browser is asked.
+      expect(await s.call("chrome__navigate_page", { type: "url", url: "http://lab.example.com:8081/go" })).toMatchObject({ answer: expect.stringContaining("ERR_TUNNEL_CONNECTION_FAILED") });
+      expect(await s.call("chrome__navigate_page", { url: "https://outside.example.com/" })).toEqual({ error: "outside.example.com is not among the targets of this engagement." });
+      expect(await s.call("chrome__navigate_page", { url: "http://lab.example.com:8081/admin" })).toEqual({ error: "That path is excluded from this engagement." });
+      // At standard nothing sends input: not offered, and not callable.
+      expect(await s.call("chrome__click", { uid: "1_1" })).toEqual({ error: "not allowed: chrome__click" });
+      expect(await s.call("chrome__evaluate_script", { function: "() => 1" })).toEqual({ error: "not allowed: chrome__evaluate_script" });
+      // The browser asked its maker for a dozen services on start; each refusal is one line, and the one that matters is still there.
+      const egress = JSON.parse(await s.egress());
+      const refused = egress.lines.filter((l: { ok: boolean }) => !l.ok);
+      expect(refused.some((l: { host: string }) => l.host === "outside.example.com")).toBe(true);
+      expect(refused.length).toBeLessThan(egress.blocked);
+      expect(egress.failed).toBe(0);
+      expect(s.harvest()).toEqual([]);
+    } finally {
+      await s.close();
+    }
+    // Gone with the engagement: the server is removed before it is asked to end.
+    expect(log.some((l) => l.startsWith("chrome__navigate_page · "))).toBe(true);
+    const left = execFileSync("docker", ["ps", "-q", "--filter", "ancestor=" + servers.chrome.image], { encoding: "utf8" }).trim();
+    expect(left).toBe("");
+  }, 120000);
 });

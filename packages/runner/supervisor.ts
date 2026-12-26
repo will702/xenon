@@ -20,6 +20,7 @@ import { access, infraPlan, isInfra, planning, readInfra, type Target } from "./
 import { readCharter, type Charter } from "./charter.ts";
 import { busy, type openSandbox } from "./sandbox.ts";
 import { present, type Name } from "./belt.ts";
+import { present as serversHere, type Server } from "./servers.ts";
 import { openEngagement, type Engagement } from "./engage.ts";
 import { handed, pentest, type Pentest } from "../agent/engage.ts";
 import { toSarif, type Run } from "../reports/scans.ts";
@@ -128,11 +129,15 @@ export function supervisor(o: {
   /** For a test: how names resolve, and addresses it may call a lab. Never honoured elsewhere. */
   resolve?: (host: string) => Promise<string[]>;
   lab?: string[];
+  /** For a test: the servers an engagement may start, instead of those whose images are here. */
+  servers?: readonly Server[];
 }) {
   const { me, call, home } = o;
   const log = o.log ?? (() => {});
   /** What this machine can test with, looked at when the runner starts and every so often after. */
   let tools: Name[] = [], beltKnown = false;
+  /** The servers of MCP this machine can start, looked at with them. */
+  let mcp: readonly Server[] = [];
   /** GitHub for github.com remotes, GitLab for any other https remote the owner wrote down. */
   let hubs: { github?: Hub; gitlab?: Hub } = {};
   const hubOf = (remote: string): Hub =>
@@ -711,6 +716,7 @@ export function supervisor(o: {
       await call("trackers", { trackers });
       // What this machine can test with, looked at now rather than remembered.
       tools = await present(home);
+      mcp = await serversHere(home);
       beltKnown = true;
       await call("belt", { tools });
     },
@@ -778,7 +784,7 @@ export function supervisor(o: {
         // Only what this machine was found to have is offered, looked at now when it was not yet.
         // A tool that is not here is not downloaded now: nothing in an engagement can wait on that.
         if (!beltKnown) await this.announce();
-        s = await openEngagement(c, { home, job, have: tools, signal, open: o.open, resolve: o.resolve, lab: o.lab, log });
+        s = await openEngagement(c, { home, job, have: tools, signal, open: o.open, resolve: o.resolve, lab: o.lab, servers: o.servers ?? mcp, log });
         // Said once, before anything is sent. The signature that let it start is its evidence.
         await call("engagement", { job, n, progress: { phase: "starting", done: 0 } });
         let model: Engine | undefined;

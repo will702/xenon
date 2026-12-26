@@ -1,0 +1,4 @@
+{
+  "chrome": { "image": "xenon/chrome:1.17.0" },
+  "rea": { "image": "xenon/rea:7.2.0" }
+}

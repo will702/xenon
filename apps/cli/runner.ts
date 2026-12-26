@@ -1,4 +1,6 @@
 import { createInterface } from "node:readline";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { client, origin } from "../../packages/shared/client.ts";
 import { fix } from "../../packages/agent/fix.ts";
 import { label, missing, probe } from "../../packages/providers/index.ts";
@@ -6,6 +8,8 @@ import { find } from "../../packages/providers/models.ts";
 import { engine, home, projects, token } from "../../packages/runner/config.ts";
 import { available, tidy } from "../../packages/runner/sandbox.ts";
 import { gather, standing } from "../../packages/runner/belt.ts";
+import { build, images as served, needed, servers } from "../../packages/runner/servers.ts";
+import { rea } from "../../packages/runner/rea.ts";
 import { openSession } from "../../packages/runner/session.ts";
 import { loadIdentity, saveIdentity, supervisor, type Call } from "../../packages/runner/supervisor.ts";
 const usage = `xenon runner pair <url>            Pair with the code from Connect (asked for, or XENON_PAIR_CODE)
@@ -21,7 +25,10 @@ xenon runner infra <project> [commit]
 xenon runner push <project> <branch>
                                    Ask for approval to push a xenon/* branch
 xenon runner belt [--get]          Say what this machine can test with; --get brings what is missing
-                                   (images and three checked files, about 1.5 GB)
+                                   (images, three checked files and two images built here, about 6.5 GB)
+xenon runner rea <path> [--json]   Say what a program is made of, without running it: a binary,
+                                   a JavaScript or Electron application. The answer is written under
+                                   ${home}/rea; --json prints it
 
 Projects are listed in ${home}/projects.json`;
 const post = (url: string, key?: string): Call => async (step, body) => {
@@ -77,12 +84,38 @@ export async function runner([cmd, ...args]: string[]): Promise<unknown> {
     }
     return;
   }
+  if (cmd === "rea") {
+    const at = args.filter((a) => a !== "--json");
+    if (at.length !== 1 || at.length !== args.length - (args.includes("--json") ? 1 : 0)) throw Error(usage);
+    const out = await rea(at[0], home);
+    if (args.includes("--json")) return JSON.parse(out.summary);
+    // Whole, on this machine only: what a program is made of can be a lot, and can hold secrets of its own.
+    const dir = join(home, "rea", basename(at[0]).replace(/[^\w.-]+/g, "-").slice(0, 60) + "-" + new Date().toISOString().replace(/[:.]/g, "-"));
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const put = (name: string, text: string) => {
+      writeFileSync(join(dir, name), text, { mode: 0o600 });
+      return join(dir, name);
+    };
+    const written = [put("summary.json", out.summary), ...(out.complete ? [put("evidence.json", out.complete)] : [])];
+    note("Written " + written.join(" and "));
+    return { written, next: out.complete ? "summary.json is what to read first; evidence.json is the whole analysis. Run again with --json to print the summary." : "Read it with jq, or run again with --json to print it." };
+  }
   if (cmd === "belt") {
     if (args.some((a) => a !== "--get")) throw Error(usage);
-    if (args.includes("--get")) await gather(home);
+    if (args.includes("--get")) {
+      await gather(home);
+      // Built here, before anything needs them: a build downloads what an image is made of.
+      for (const name of Object.keys(servers) as (keyof typeof servers)[]) {
+        note("building " + served(home)[name] + " from " + servers[name].file + ", which downloads what it is made of");
+        await build(name, home);
+      }
+    }
     const problem = await available();
     const tools = await standing(home);
     for (const t of tools) note((t.needs.length ? "missing " : "ready   ") + t.name.padEnd(11) + "from " + t.least + (t.needs.length ? "   needs " + t.needs.join(", ") : ""));
+    const extra = await Promise.all((Object.keys(servers) as (keyof typeof servers)[]).map(async (name) => ({ name, needs: await needed(name, home) })));
+    for (const s of extra)
+      note((s.needs.length ? "missing " : "ready   ") + s.name.padEnd(11) + (s.name === "chrome" ? "in an engagement from standard" : "for xenon runner rea") + (s.needs.length ? "   needs " + s.needs.join(", ") + ", built by --get" : ""));
     let model = "not set, so the tools run by themselves";
     try {
       model = engine().model;
@@ -93,6 +126,7 @@ export async function runner([cmd, ...args]: string[]): Promise<unknown> {
     return {
       docker: problem ?? "running",
       tools: tools.map((t) => ({ tool: t.name, from: t.least, ...(t.needs.length ? { needs: t.needs } : {}) })),
+      servers: extra.map((s) => ({ server: s.name, ...(s.needs.length ? { needs: s.needs } : {}) })),
       model,
     };
   }

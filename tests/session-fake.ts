@@ -14,6 +14,9 @@ export function fakeSandbox(answer: Result | ((c: Command) => Result | Promise<R
       return typeof answer === "function" ? answer(c) : answer;
     },
     log: async () => '{"allowed":3,"blocked":1}',
+    serve: async () => {
+      throw Error("This fake starts no server.");
+    },
     close: async () => void closed.push("network"),
   };
   const sandbox = {

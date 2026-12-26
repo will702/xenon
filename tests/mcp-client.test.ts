@@ -109,6 +109,23 @@ describe("the MCP client", { timeout: 30_000 }, () => {
     });
   });
 
+  it("gives a picture to `keep` whole, and says in the answer where it was kept", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const kept: { mime: string; bytes: Buffer }[] = [];
+    const s = await openMcp({ name: "fx", command: fixture, allow: (t) => t === "image" }, { keep: (mime, bytes) => (kept.push({ mime, bytes }), "evidence/1.png") });
+    live.add(s);
+    try {
+      const out = (await s.call("fx__image", {})) as { answer: unknown; media: { kept: string }[] };
+      // The bytes as the server sent them, not a copy cut to size, and the words that came with them.
+      expect(kept).toEqual([{ mime: "image/png", bytes: Buffer.from(png, "base64") }]);
+      expect(out.media).toEqual([{ type: "image", mime: "image/png", bytes: 70, kept: "evidence/1.png" }]);
+      expect(out.answer).toBe("A tiny picture.");
+    } finally {
+      live.delete(s);
+      await s.close();
+    }
+  });
+
   it("ends the server process on close", async () => {
     const s = await openMcp({ name: "fx", command: fixture, allow: () => true });
     live.add(s);

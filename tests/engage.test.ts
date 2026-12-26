@@ -297,7 +297,7 @@ it("tells a webhook only that an engagement started and ended, with counts", asy
  * out. Everything it asks the server goes to the real one; only the claiming is answered here,
  * as it would be by the first claim a runner makes.
  */
-async function runner(s: Awaited<ReturnType<typeof setup>>, held: { step: unknown }, o: { box?: ReturnType<typeof fakeSandbox>; env?: NodeJS.ProcessEnv; open?: typeof openSandbox }) {
+async function runner(s: Awaited<ReturnType<typeof setup>>, held: { step: unknown }, o: { box?: ReturnType<typeof fakeSandbox>; env?: NodeJS.ProcessEnv; open?: typeof openSandbox; servers?: ("chrome" | "rea")[] }) {
   const home = mkdtempSync(join(tmpdir(), "xenon-runner-"));
   tops.push(home);
   const seen: [string, any][] = [], logs: string[] = [];
@@ -309,7 +309,7 @@ async function runner(s: Awaited<ReturnType<typeof setup>>, held: { step: unknow
     if (r.status >= 400) throw Error(r.out.error);
     return r.out;
   };
-  const boss = supervisor({ me: s.me, call, home, projects: {}, open: o.open ?? (async () => o.box!.sandbox), resolve: async () => ["93.184.216.34"], env: o.env, log: (l) => logs.push(l) });
+  const boss = supervisor({ me: s.me, call, home, projects: {}, open: o.open ?? (async () => o.box!.sandbox), resolve: async () => ["93.184.216.34"], env: o.env, servers: o.servers ?? [], log: (l) => logs.push(l) });
   return { home, seen, logs, boss };
 }
 const model = { XENON_MODEL_PROVIDER: "anthropic", XENON_MODEL: "claude-test", XENON_MODEL_KEY: "synthetic-model-key" };
