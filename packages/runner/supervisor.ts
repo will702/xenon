@@ -22,6 +22,7 @@ import { busy, type openSandbox } from "./sandbox.ts";
 import { present, type Name } from "./belt.ts";
 import { present as serversHere, type Server } from "./servers.ts";
 import { openEngagement, type Engagement } from "./engage.ts";
+import { artex, nothing, reach, save as saveArtex, type Ask, type Came } from "./artex.ts";
 import { handed, pentest, type Pentest } from "../agent/engage.ts";
 import { toSarif, type Run } from "../reports/scans.ts";
 import { engine } from "./config.ts";
@@ -131,6 +132,9 @@ export function supervisor(o: {
   lab?: string[];
   /** For a test: the servers an engagement may start, instead of those whose images are here. */
   servers?: readonly Server[];
+  /** For a test: how ARTEX is asked, instead of over the network, and how often its task is asked after. */
+  ask?: Ask;
+  every?: number;
 }) {
   const { me, call, home } = o;
   const log = o.log ?? (() => {});
@@ -762,8 +766,9 @@ export function supervisor(o: {
       return c;
     },
     /**
-     * An engagement, from the charter a person signed to its report. The tools run by themselves
-     * inside the charter: the network keeps them there, and nobody is asked again.
+     * An engagement, from the charter a person signed to its report. Xenon's own tools run by themselves
+     * inside the charter: the network keeps them there, and nobody is asked again. With ARTEX as the
+     * engine, ARTEX is told the charter, given it as its own scope, and followed to its end.
      */
     async runEngagement(step: Step, c: Charter, outer?: AbortSignal): Promise<{ ok: boolean; output: string }> {
       const { job, n } = step;
@@ -780,11 +785,13 @@ export function supervisor(o: {
         await call("engagement", { job, n, progress: { phase, done } }).catch(() => {});
       };
       let s: Engagement | undefined;
-      try {
+      /** Xenon's own tools, inside the charter's network. */
+      const own = async () => {
         // Only what this machine was found to have is offered, looked at now when it was not yet.
         // A tool that is not here is not downloaded now: nothing in an engagement can wait on that.
         if (!beltKnown) await this.announce();
-        s = await openEngagement(c, { home, job, have: tools, signal, open: o.open, resolve: o.resolve, lab: o.lab, servers: o.servers ?? mcp, log });
+        const session = await openEngagement(c, { home, job, have: tools, signal, open: o.open, resolve: o.resolve, lab: o.lab, servers: o.servers ?? mcp, log });
+        s = session;
         // Said once, before anything is sent. The signature that let it start is its evidence.
         await call("engagement", { job, n, progress: { phase: "starting", done: 0 } });
         let model: Engine | undefined;
@@ -795,39 +802,77 @@ export function supervisor(o: {
         }
         let run: Pentest, failure: string | undefined;
         try {
-          run = await pentest(s, c, model, { signal, log, progress });
+          run = await pentest(session, c, model, { signal, log, progress });
         } catch (e) {
           run = { mode: "Local rules", charter: c.name, trace: [], reported: [], calls: 0, duration: 0 };
           failure = "The engagement stopped on an error: " + (e as Error).message;
         }
         // What the tools found is the report, whoever drove them. What the model reported is added to it.
         const runs: Run[] = [
-          ...s.harvest().map((h) => ({ tool: { driver: { name: h.name } }, results: h.results })),
+          ...session.harvest().map((h) => ({ tool: { driver: { name: h.name } }, results: h.results })),
           ...(run.reported.length ? [{ tool: { driver: { name: "xenon" } }, results: handed(run.reported) }] : []),
         ];
-        const { report, dropped } = toSarif(runs);
-        const levels: { [level: string]: number } = {};
-        for (const r of runs) for (const e of r.results) levels[e.level ?? "unknown"] = (levels[e.level ?? "unknown"] ?? 0) + 1;
         // Why it is not whole, in one sentence: each cause reads differently to the person who signed it.
         const stopped =
           failure ??
-          s.problem() ??
+          session.problem() ??
           (outer?.aborted ? "It was called off." : halt.signal.aborted ? lost : run.blind ? "It is not whole: " + run.blind : run.stopped ? "It stopped early: " + run.stopped : undefined);
         const state = failure && !run.calls ? "failed" : stopped ? "stopped" : "done";
-        const count = runs.reduce((sum, r) => sum + r.results.length, 0);
+        return {
+          runs,
+          stopped,
+          state: state as "done" | "stopped" | "failed",
+          outside: [] as string[],
+          keep: async (report: string) =>
+            session
+              .save(report, await session.egress().catch(() => ""), { charter: c, model: run.mode + (run.model ? " " + run.model : ""), tools: session.names, calls: run.calls, trace: run.trace, reported: run.reported, usage: run.usage, summary: run.summary, stopped })
+              .catch((e: Error) => (log("Nothing was kept on this machine: " + e.message), undefined)),
+        };
+      };
+      /** ARTEX, told the charter and followed. What it found is kept in its own words. */
+      const foreign = async () => {
+        const keep = (came: Came, state: "done" | "stopped" | "failed") => ({
+          runs: [{ tool: { driver: { name: "artex", rules: [...new Set(came.findings.map((f) => f.ruleId))].map((id) => ({ id })) } }, results: came.findings }],
+          stopped: came.stopped,
+          state,
+          outside: came.outside,
+          keep: (report: string) =>
+            saveArtex(home, job, came, { report, charter: c, summary: { engine: "artex", task: came.task, stopped: came.stopped, outside: came.outside, notes: came.notes } }).catch(
+              (e: Error) => (log("Nothing was kept on this machine: " + e.message), undefined),
+            ),
+        });
+        let came: Came;
+        try {
+          const at = reach(o.env ?? process.env);
+          if (!at) throw Error("ARTEX is not set on this runner: set XENON_ARTEX_URL and XENON_ARTEX_TOKEN.");
+          came = await artex(c, { reach: at, signal, log, progress, ask: o.ask, every: o.every });
+        } catch (e) {
+          const why = (e as Error).message;
+          log(why);
+          return keep({ ...nothing(), stopped: "The engagement stopped on an error: " + why }, "failed");
+        }
+        for (const note of came.notes) log(note);
+        // Its lease, not a person, ended it: said as that.
+        if (!outer?.aborted && halt.signal.aborted) came = { ...came, stopped: came.stopped?.replace(/^It was called off\./, lost) };
+        return keep(came, came.stopped ? "stopped" : "done");
+      };
+      try {
+        const ran = c.engine === "artex" ? await foreign() : await own();
+        const { report, dropped } = toSarif(ran.runs);
+        const levels: { [level: string]: number } = {};
+        for (const r of ran.runs) for (const e of r.results) levels[e.level ?? "unknown"] = (levels[e.level ?? "unknown"] ?? 0) + 1;
+        const count = ran.runs.reduce((sum, r) => sum + r.results.length, 0);
         // Here first, whatever the server says. The raw evidence never leaves this machine.
-        const dir = await s
-          .save(JSON.stringify(report, null, 2), await s.egress().catch(() => ""), { charter: c, model: run.mode + (run.model ? " " + run.model : ""), tools: s.names, calls: run.calls, trace: run.trace, reported: run.reported, usage: run.usage, summary: run.summary, stopped })
-          .catch((e: Error) => (log("Nothing was kept on this machine: " + e.message), undefined));
-        await call("engaged", { job, n, state, levels, outside: [], ...(stopped ? { stopped: clip(stopped, 900) } : {}), report }).catch((e: Error) =>
+        const dir = await ran.keep(JSON.stringify(report, null, 2));
+        await call("engaged", { job, n, state: ran.state, levels, outside: ran.outside.slice(0, 50), ...(ran.stopped ? { stopped: clip(ran.stopped, 900) } : {}), report }).catch((e: Error) =>
           log("The report could not be handed over: " + e.message),
         );
         return {
-          ok: state === "done",
+          ok: ran.state === "done",
           output:
-            (state === "done" ? "Engagement done" : state === "stopped" ? "Engagement stopped" : "Engagement failed") +
-            ": " + c.name + " · " + count + " findings" + (dropped ? " (" + dropped + " more than a report holds)" : "") +
-            (stopped ? " · " + clip(stopped, 400) : "") + (dir ? " · kept in " + dir : ""),
+            (ran.state === "done" ? "Engagement done" : ran.state === "stopped" ? "Engagement stopped" : "Engagement failed") +
+            ": " + c.name + " · " + count + " findings" + (ran.outside.length ? " · " + ran.outside.length + " outside the charter" : "") + (dropped ? " (" + dropped + " more than a report holds)" : "") +
+            (ran.stopped ? " · " + clip(ran.stopped, 400) : "") + (dir ? " · kept in " + dir : ""),
         };
       } finally {
         clearInterval(keep);

@@ -49,8 +49,8 @@ const mcp: Record<string, ReadonlySet<string>> = {
     "inspect_native_instruction", "inspect_analysis_view", "list_unknowns", "record_unknown", "update_unknown",
     "guided_workflows", "search_guidance", "read_guidance_section",
   ]),
-  // Asking ARTEX about its tasks. Retests are not started from here.
-  artex: new Set(["artex_health", "artex_list_tasks", "artex_get_task", "artex_list_findings", "artex_get_task_coverage", "artex_get_task_egress", "artex_get_task_report", "artex_create_task"]),
+  // ARTEX is not a server of tools here: the runner itself talks to its API for an engagement whose
+  // engine it is, and no model is offered a word of it.
 };
 /** Which servers each agent may be offered. */
 const servers: Partial<Record<Actor, ReadonlySet<string>>> = {

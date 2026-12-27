@@ -7,6 +7,8 @@ import { supervisor, type Call } from "../packages/runner/supervisor.ts";
 import type { openSandbox } from "../packages/runner/sandbox.ts";
 import { fake, type Turn } from "./fakes.ts";
 import { fakeSandbox } from "./session-fake.ts";
+import type { Ask } from "../packages/runner/artex.ts";
+import { fakeArtex, found } from "./artex-fake.ts";
 import { sha256, verifyChain } from "../packages/shared/seal.ts";
 import { harness, jar } from "./harness.ts";
 import { passkey } from "./passkey.ts";
@@ -297,7 +299,11 @@ it("tells a webhook only that an engagement started and ended, with counts", asy
  * out. Everything it asks the server goes to the real one; only the claiming is answered here,
  * as it would be by the first claim a runner makes.
  */
-async function runner(s: Awaited<ReturnType<typeof setup>>, held: { step: unknown }, o: { box?: ReturnType<typeof fakeSandbox>; env?: NodeJS.ProcessEnv; open?: typeof openSandbox; servers?: ("chrome" | "rea")[] }) {
+async function runner(
+  s: Awaited<ReturnType<typeof setup>>,
+  held: { step: unknown },
+  o: { box?: ReturnType<typeof fakeSandbox>; env?: NodeJS.ProcessEnv; open?: typeof openSandbox; servers?: ("chrome" | "rea")[]; ask?: Ask },
+) {
   const home = mkdtempSync(join(tmpdir(), "xenon-runner-"));
   tops.push(home);
   const seen: [string, any][] = [], logs: string[] = [];
@@ -309,7 +315,7 @@ async function runner(s: Awaited<ReturnType<typeof setup>>, held: { step: unknow
     if (r.status >= 400) throw Error(r.out.error);
     return r.out;
   };
-  const boss = supervisor({ me: s.me, call, home, projects: {}, open: o.open ?? (async () => o.box!.sandbox), resolve: async () => ["93.184.216.34"], env: o.env, servers: o.servers ?? [], log: (l) => logs.push(l) });
+  const boss = supervisor({ me: s.me, call, home, projects: {}, open: o.open ?? (async () => o.box!.sandbox), resolve: async () => ["93.184.216.34"], env: o.env, servers: o.servers ?? [], ask: o.ask, every: 1, log: (l) => logs.push(l) });
   return { home, seen, logs, boss };
 }
 const model = { XENON_MODEL_PROVIDER: "anthropic", XENON_MODEL: "claude-test", XENON_MODEL_KEY: "synthetic-model-key" };
@@ -436,4 +442,44 @@ it("an engagement said to be on a site of ours proves that first, as a site chec
   expect(await s.call("engagement", { job, n: 0, progress: { phase: "starting", done: 0 } })).toEqual({ status: 409, out: { error: "This runner does not hold that step." } });
   const { events } = await s.ledger();
   expect(events.some((e) => e.startsWith("Engagement started"))).toBe(false);
+});
+
+it("an engagement with ARTEX as its engine is handed to ARTEX with the charter as its own scope, and what it found and where it went come back", async () => {
+  const s = await setup();
+  const { job, ...held } = await s.held("Shop spring", { engine: "artex" });
+  const f = fakeArtex({
+    statuses: ["running", "done"],
+    findings: [found],
+    egress: { sandbox_mode: "required", domains: ["shop.example.com", "elsewhere.example.net"], cidrs: [], audit_written: true, entries: [{ host: "shop.example.com", decision: "allow" }] },
+  });
+  // No sandbox of this machine is opened and no tool of the belt runs: ARTEX's own workers do the work.
+  const { home, seen, boss } = await runner(s, held, { open: async () => { throw Error("Nothing of this machine runs."); }, env: { XENON_ARTEX_URL: "http://localhost:8787", XENON_ARTEX_TOKEN: "operator-token" }, ask: f.ask });
+  await boss.once();
+  expect(seen.map(([step]) => step)).toEqual(["claim", "approval", "authorize", "engagement", "engaged", "finish"]);
+  // What ARTEX was told is the charter that was signed: one task, its gate on, nothing approved on its own, and its host as approved scope.
+  expect(f.calls("POST", "/api/tasks")).toEqual([expect.objectContaining({ name: "Xenon engagement Shop spring", timeout_seconds: 3600, target_gate: true, turbo: false })]);
+  expect(f.calls("POST", "/api/tasks/7/scope")).toEqual([{ kind: "exact_host", value: "shop.example.com", reason: "Xenon engagement Shop spring: allowed by Acme Ltd (Contract 42) until 2999-01-01" }]);
+  const [, ended] = seen.find(([step]) => step === "engaged")!;
+  expect(ended).toMatchObject({ job, n: 0, state: "done", levels: { error: 1 }, outside: ["elsewhere.example.net"] });
+  expect(ended.report.runs).toHaveLength(1);
+  expect(ended.report.runs[0]).toMatchObject({ tool: { driver: { name: "artex", rules: [{ id: "artex-sql-injection" }] } }, results: [{ ruleId: "artex-sql-injection", level: "error" }] });
+  // Kept here whole, as one of Xenon's own is; the ledger says where it went.
+  expect(readdirSync(join(home, "engagements", job)).sort()).toEqual(["charter.json", "evidence", "manifest.json", "report.sarif", "run.json"]);
+  expect(JSON.parse(readFileSync(join(home, "engagements", job, "run.json"), "utf8"))).toMatchObject({ engine: "artex", task: "7", outside: ["elsewhere.example.net"] });
+  // The report is the workspace's now, and the ledger says where ARTEX went outside the charter.
+  const { events } = await s.ledger();
+  expect(events.at(-1)).toMatch(/^Report imported · 1 findings · [0-9a-f-]+ · engagement Shop spring · CAREFUL: reached 1 address outside its charter$/);
+});
+
+it("an engagement with ARTEX as its engine fails plainly where ARTEX is not set, before anything is made", async () => {
+  const s = await setup();
+  const { job, ...held } = await s.held("Shop spring", { engine: "artex" });
+  const { home, seen, boss } = await runner(s, held, { env: {} });
+  await boss.once();
+  expect(seen.at(-1)).toEqual([
+    "finish",
+    { job, n: 0, ok: false, output: "Engagement failed: Shop spring · 0 findings · The engagement stopped on an error: ARTEX is not set on this runner: set XENON_ARTEX_URL and XENON_ARTEX_TOKEN." + " · kept in " + home + "/engagements/" + job },
+  ]);
+  // What was signed and why it went no further are kept, as for any run.
+  expect(readdirSync(join(home, "engagements", job)).sort()).toEqual(["charter.json", "evidence", "manifest.json", "report.sarif", "run.json"]);
 });

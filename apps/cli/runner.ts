@@ -10,6 +10,7 @@ import { available, tidy } from "../../packages/runner/sandbox.ts";
 import { gather, standing } from "../../packages/runner/belt.ts";
 import { build, images as served, needed, servers } from "../../packages/runner/servers.ts";
 import { rea } from "../../packages/runner/rea.ts";
+import { reach } from "../../packages/runner/artex.ts";
 import { openSession } from "../../packages/runner/session.ts";
 import { loadIdentity, saveIdentity, supervisor, type Call } from "../../packages/runner/supervisor.ts";
 const usage = `xenon runner pair <url>            Pair with the code from Connect (asked for, or XENON_PAIR_CODE)
@@ -123,10 +124,23 @@ export async function runner([cmd, ...args]: string[]): Promise<unknown> {
       // Said as it is.
     }
     note("model    " + model);
+    // ARTEX is a service of its own: nothing of it is built here, only where it is and a token for it.
+    let artex = "not set: an engagement with its engine needs XENON_ARTEX_URL and XENON_ARTEX_TOKEN", where: string | null = null;
+    try {
+      const at = reach();
+      if (at) {
+        where = at.url;
+        artex = "at " + at.url;
+      }
+    } catch (e) {
+      artex = (e as Error).message;
+    }
+    note("artex    " + artex);
     return {
       docker: problem ?? "running",
       tools: tools.map((t) => ({ tool: t.name, from: t.least, ...(t.needs.length ? { needs: t.needs } : {}) })),
       servers: extra.map((s) => ({ server: s.name, ...(s.needs.length ? { needs: s.needs } : {}) })),
+      artex: where,
       model,
     };
   }

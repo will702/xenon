@@ -433,7 +433,7 @@ runner.post("/:step", async (c) => {
   // Said once. A runner that asks again after a break changes nothing.
   if (await kept()) return c.json({ ok: true });
   const charter = readCharter(held.plan),
-    outside = r.outside.length ? " · CAREFUL: reached " + r.outside.length + " addresses outside its charter" : "",
+    outside = r.outside.length ? " · CAREFUL: reached " + r.outside.length + (r.outside.length === 1 ? " address" : " addresses") + " outside its charter" : "",
     said = (r.state === "done" ? "Engagement done" : r.state === "stopped" ? "Engagement stopped" : "Engagement failed") + " · " + clean(charter.name),
     ended = (levels: object): Raised[] => [{ type: "engagement.finished", job, name: charter.name, levels, state: r.state }];
   /** Whether a report holds a finding worth keeping. One that holds none, or cannot be read, replaces nothing. */
