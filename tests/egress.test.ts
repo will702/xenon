@@ -9,6 +9,16 @@ const ours = (id: string, kind = "ps") =>
   execFileSync("docker", [kind, ...(kind === "ps" ? [] : ["ls"]), "--format", "{{.Names}}", "--filter", "label=xenon.sandbox=" + id], {
     encoding: "utf8",
   }).trim();
+/** The host's address as a container sees it. Docker Desktop answers host.docker.internal by itself;
+ *  a Linux runner needs it mapped to the host gateway explicitly, so that is the fallback. */
+const gateway = () => {
+  const lookup = 'require("dns").lookup("host.docker.internal",(e,a)=>{console.log(e?"":a);process.exit(e?1:0)})';
+  try {
+    return execFileSync("docker", ["run", "--rm", "node:24-slim", "node", "-e", lookup], { encoding: "utf8" }).trim();
+  } catch {
+    return execFileSync("docker", ["run", "--rm", "--add-host=host.docker.internal:host-gateway", "node:24-slim", "node", "-e", lookup], { encoding: "utf8" }).trim();
+  }
+};
 
 it("pins only public IPv4 answers and takes the ports from the intensity", async () => {
   const r = await rulesFor([{ kind: "host", host: "example.com" }], "passive", {
@@ -124,11 +134,7 @@ const get=(u)=>new Promise(r=>{const q=http.request({host:"proxy",port:3128,path
     server.listen(0, "0.0.0.0");
     await new Promise((done) => server.once("listening", done));
     const { port } = server.address() as { port: number };
-    const gw = execFileSync(
-      "docker",
-      ["run", "--rm", "node:24-slim", "node", "-e", 'require("dns").lookup("host.docker.internal",(e,a)=>{console.log(e?"":a);process.exit(e?1:0)})'],
-      { encoding: "utf8" },
-    ).trim();
+    const gw = gateway();
     const net = await box.scope({ hosts: ["lab.internal"], ports: [port, 1], pinned: { "lab.internal": [gw] } });
     try {
       const script = `
@@ -191,11 +197,7 @@ const ask=(method,path,host)=>new Promise(r=>{const q=http.request({host:"proxy"
     const server = createServer((_, res) => res.end("lab-body-here")).listen(0, "0.0.0.0");
     await new Promise((done) => server.once("listening", done));
     const { port } = server.address() as { port: number };
-    const gw = execFileSync(
-      "docker",
-      ["run", "--rm", "node:24-slim", "node", "-e", 'require("dns").lookup("host.docker.internal",(e,a)=>{console.log(e?"":a);process.exit(e?1:0)})'],
-      { encoding: "utf8" },
-    ).trim();
+    const gw = gateway();
     expect(gw).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
     const net = await box.scope({ hosts: ["lab.internal", "example.com"], ports: [port], pinned: { "lab.internal": [gw] } });
     try {
@@ -234,11 +236,7 @@ const again=async(n)=>{const codes=[];for(let i=0;i<n;i++)codes.push(await new P
     server.listen(0, "0.0.0.0");
     await new Promise((done) => server.once("listening", done));
     const { port } = server.address() as { port: number };
-    const gw = execFileSync(
-      "docker",
-      ["run", "--rm", "node:24-slim", "node", "-e", 'require("dns").lookup("host.docker.internal",(e,a)=>{console.log(e?"":a);process.exit(e?1:0)})'],
-      { encoding: "utf8" },
-    ).trim();
+    const gw = gateway();
     const net = await box.scope({ hosts: ["lab.internal"], ports: [port], pinned: { "lab.internal": [gw] } });
     try {
       const script = `
@@ -273,11 +271,7 @@ const kept=(path)=>new Promise(r=>{let b="";const go=d=>{b+=d;if(b.includes("\\r
     server.listen(0, "0.0.0.0");
     await new Promise((done) => server.once("listening", done));
     const { port } = server.address() as { port: number };
-    const gw = execFileSync(
-      "docker",
-      ["run", "--rm", "node:24-slim", "node", "-e", 'require("dns").lookup("host.docker.internal",(e,a)=>{console.log(e?"":a);process.exit(e?1:0)})'],
-      { encoding: "utf8" },
-    ).trim();
+    const gw = gateway();
     const net = await box.scope({ hosts: ["lab.internal"], ports: [port], pinned: { "lab.internal": [gw] } });
     try {
       const script = `
