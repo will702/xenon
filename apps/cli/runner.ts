@@ -11,6 +11,9 @@ import { gather, standing } from "../../packages/runner/belt.ts";
 import { build, images as served, needed, servers } from "../../packages/runner/servers.ts";
 import { rea } from "../../packages/runner/rea.ts";
 import { reach } from "../../packages/runner/artex.ts";
+import { auditProject } from "../../packages/runner/audit.ts";
+import type { Run } from "../../packages/reports/scans.ts";
+import { clip } from "../../packages/reports/sarif.ts";
 import { openSession } from "../../packages/runner/session.ts";
 import { loadIdentity, saveIdentity, supervisor, type Call } from "../../packages/runner/supervisor.ts";
 const usage = `xenon runner pair <url>            Pair with the code from Connect (asked for, or XENON_PAIR_CODE)
@@ -21,6 +24,10 @@ xenon runner fix <project> <finding>
                                    Let a model fix one finding, check the result, and ask for a pull request
 xenon runner pr <project> <branch>  Ask again for the pull request of a fix
 xenon runner check <project>       Look at the production site of a project now
+xenon runner audit <project> [--import|--follow-up]
+                                   Read the project's code with the security-audit skill and report what
+                                   it finds; --import makes it the workspace's report, --follow-up a
+                                   report to compare with it. Kept under ${home}/audits
 xenon runner infra <project> [commit]
                                    Plan a Terraform change from merged code and ask for approval
 xenon runner push <project> <branch>
@@ -144,7 +151,7 @@ export async function runner([cmd, ...args]: string[]): Promise<unknown> {
       model,
     };
   }
-  if (cmd !== "push" && cmd !== "pr" && cmd !== "start" && cmd !== "fix" && cmd !== "check" && cmd !== "infra") throw Error(usage);
+  if (cmd !== "push" && cmd !== "pr" && cmd !== "start" && cmd !== "fix" && cmd !== "check" && cmd !== "infra" && cmd !== "audit") throw Error(usage);
   const me = loadIdentity(home);
   if (!me) throw Error("Pair this runner first: xenon runner pair <url>");
   const boss = supervisor({ me, call: post(me.url, me.key), home, projects: projects(), token, log: note });
@@ -184,6 +191,32 @@ export async function runner([cmd, ...args]: string[]): Promise<unknown> {
     const { plan, diff, body, done } = await boss.propose(name, branch, "open-pr");
     note([diff, body, plan].join("\n\n"));
     return { ...shown, next: done ?? "Approve the pull request in Connect while `xenon runner start` is running." };
+  }
+  if (cmd === "audit") {
+    const flags = args.filter((a) => a.startsWith("--")), names = args.filter((a) => !a.startsWith("--"));
+    if (names.length !== 1 || flags.length > 1 || flags.some((f) => !["--import", "--follow-up"].includes(f))) throw Error(usage);
+    const name = names[0], all = projects(), p = Object.hasOwn(all, name) ? all[name] : undefined;
+    if (!p) throw Error("That project is not in " + home + "/projects.json");
+    if (!p.shareCode) throw Error('A model would see the code of this project. Set "shareCode": true for it first.');
+    const model = engine();
+    if (!find(model)) {
+      const lacks = await probe(model);
+      if (lacks.error || missing(lacks).length) throw Error(lacks.error ?? "That model lacks " + missing(lacks).join(" and ") + ".");
+    }
+    note("Code from " + name + " now goes to " + (model.local ? "a model on this machine" : label(model)) + ", model " + model.model + ".");
+    const stop = new AbortController();
+    process.once("SIGINT", () => stop.abort());
+    process.once("SIGTERM", () => stop.abort());
+    const out = await auditProject(p, { name, home, engine: model, token, signal: stop.signal, log: note });
+    // One line each, as the report holds them. Its runs are Xenon's own shape.
+    const findings = JSON.parse(out.sarif).runs.flatMap((r: Run) => r.results);
+    for (const f of findings) note(((f.level ?? "note") + "       ").slice(0, 7) + (f.locations[0]?.physicalLocation.artifactLocation.uri ?? "") + "  " + clip(f.message.text.split(". ")[0], 160));
+    const levels: Record<string, number> = {};
+    for (const f of findings) levels[f.level ?? "unknown"] = (levels[f.level ?? "unknown"] ?? 0) + 1;
+    const shown = { project: name, commit: out.base, skill: out.skill, model: out.model, units: out.units, findings: findings.length, levels, ...(out.dropped ? { dropped: out.dropped } : {}), usage: out.usage, ...(out.stopped ? { stopped: out.stopped } : {}), kept: out.dir };
+    if (!flags.length) return { ...shown, next: "Read " + out.dir + "/report.sarif. Import it with --import, or load it as a follow-up with --follow-up." };
+    const handed = await boss.audited(name, { base: out.base, skill: out.skill, model: out.model, units: out.units, ...(out.stopped ? { stopped: out.stopped } : {}), as: flags[0] === "--import" ? "import" : "compare", report: JSON.parse(out.sarif) });
+    return { ...shown, levels: flags[0] === "--import" ? handed.levels : levels, next: flags[0] === "--import" ? "It is the workspace's report now: triage it in Connect." : "It is loaded as a follow-up: compare it in Connect." };
   }
   if (cmd === "check") {
     if (args.length !== 1) throw Error(usage);

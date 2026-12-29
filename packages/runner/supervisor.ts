@@ -361,6 +361,10 @@ export function supervisor(o: {
     return land(plan, repo, request);
   }
   return {
+    /** Hand an audit made by hand to the workspace: as its report, or as a follow-up to compare with it. */
+    async audited(name: string, a: { base: string; skill: { name: string; commit: string }; model: string; units: number; stopped?: string; as: "import" | "compare"; report: unknown }) {
+      return (await call("audited", { project: name, ...a })) as { ok: boolean; levels: { [level: string]: number } };
+    },
     /** Keep what a fix run found, here in full and on the server without code or output. */
     async record(name: string, finding: { title: string }, result: Fix) {
       const { proofs, told, mode, model, finding: id, base, state, branch, commit, stopped } = result;

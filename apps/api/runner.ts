@@ -59,6 +59,17 @@ const report = hosted.extend({
   live: commit.optional(),
   results: z.array(z.object({ check: z.string().max(60), ok: z.boolean().nullable(), detail: z.string().max(500).transform(redactCode) })).max(60),
 });
+/** An audit a runner made by hand, handed over as a report or as a follow-up to the one the workspace has. */
+const audited = z.object({
+  project: z.string().trim().min(1).max(60).regex(/^[\w][\w .-]*$/),
+  commit,
+  skill: z.object({ name: z.literal("security-audit"), commit }),
+  model: z.string().trim().min(1).max(120).transform(redactCode),
+  units: z.number().int().min(0).max(500),
+  stopped: prose,
+  as: z.enum(["import", "compare"]),
+  report: z.unknown(),
+});
 /** Proof of ownership is made again at every check, so an older one counts for nothing. */
 const fresh = 3600000;
 /** A runner settles what it asked for, or what a runner that is gone left behind. */
@@ -320,6 +331,30 @@ runner.post("/:step", async (c) => {
       .bind(me.space, me.id)
       .all();
     return c.json({ fixes: results });
+  }
+  if (step === "audited") {
+    const a = audited.parse(body);
+    if (!a.report || typeof a.report !== "object") throw refuse("That request is not valid.");
+    // Read again: the report becomes the workspace's state, which may have changed while the audit ran.
+    const row = (await db.prepare("SELECT * FROM spaces WHERE id=?").bind(me.space).first<Space>())!;
+    const data: State = JSON.parse(row.data);
+    let made: Awaited<ReturnType<typeof importReport>>;
+    try {
+      made = await importReport(c.env.REPORTS, me.space, data, a.report, [], a.as);
+    } catch (e) {
+      throw refuse((e as Error).message);
+    }
+    const json = JSON.stringify(data);
+    if (new TextEncoder().encode(json).length > 1500000) throw refuse("This workspace is full.");
+    // What was found is counted here, from the report, not taken from the runner.
+    const imported = made.raised[0],
+      counted: Record<string, number> = imported?.type === "report.imported" ? (imported.levels as Record<string, number>) : {},
+      of = "audit " + a.skill.name + " · " + clean(a.project) + " · commit " + a.commit.slice(0, 12) + " · " + a.model + (a.stopped ? " · " + a.stopped : "");
+    const changed = await change(db, row, { json, event: made.event + " · " + of, actor: "runner", evidence: made.evidence });
+    const [done] = await db.batch([changed, ...raise(c.env, db, me.space, made.raised, { sql: "EXISTS(SELECT 1 FROM spaces WHERE id=? AND head=?)", binds: [me.space, changed.head] })]);
+    if (!done.meta.changes) throw refuse("This workspace is busy. Try again.", 409);
+    soon(c, deliver(c.env, { space: me.space }));
+    return c.json({ ok: true, levels: counted });
   }
   const { job, n } = at.parse(body);
   /** Where a sent ticket landed, if it is a URL of its kind of tracker. */

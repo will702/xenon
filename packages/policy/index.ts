@@ -71,7 +71,7 @@ const rules: Record<Actor, ReadonlySet<string>> = {
   // It reads, and hands in what it found. A second run of it checks each finding.
   "agent:audit": new Set(["list_files", "read_file", "search_code", "submit_unit_findings", "verdict"]),
   // It asks and reports. Approving is for people.
-  runner: new Set(["propose", "claim", "approval", "authorize", "finish", "unknown", "settle", "fixed", "reached", "open-fixes", "site", "site-proof", "site-report", "landed", "renew", "trackers", "exported", "belt", "engagement", "engaged"]),
+  runner: new Set(["propose", "claim", "approval", "authorize", "finish", "unknown", "settle", "fixed", "reached", "open-fixes", "site", "site-proof", "site-report", "landed", "renew", "trackers", "exported", "belt", "engagement", "engaged", "audited"]),
 };
 /** What a step of a job needs before it runs. `confirm` also asks to type the target's name. */
 export type Gate = "auto" | "approve" | "confirm";

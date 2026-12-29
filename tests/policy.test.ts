@@ -44,6 +44,9 @@ it("keeps an engagement behind a passkey account that types its name", () => {
     for (const actor of ["owner", "client", "agent:triage", "agent:pentest"] as const) expect(allowed(actor, name), actor).toBe(false);
   }
   for (const name of ["belt", "engagement", "engaged"]) expect(allowed("runner", name), name).toBe(true);
+  // An audit made by hand is handed over by a runner, and by nobody else: not from the web, not by a model.
+  expect(allowed("runner", "audited")).toBe(true);
+  for (const actor of ["owner", "account", "client", "agent:audit", "agent:pentest"] as const) expect(allowed(actor, "audited"), actor).toBe(false);
   expect(allowed("account", "engaged")).toBe(false);
   expect(allowed("account", "belt")).toBe(false);
 });

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { exec, type Options } from "./exec.ts";
 /** One agent skill, on this machine at exactly one commit, so what runs is what was reviewed. */
@@ -9,12 +9,19 @@ export type Skill = {
   /** Text of one file of the skill, by path relative to the skill's directory. */
   read(path: string): string;
 };
-export type SkillSpec = { name: string; url: string; commit: string };
+export type SkillSpec = {
+  name: string;
+  url: string;
+  commit: string;
+  /** Where the skill is inside its repository, when the repository holds more than the skill. */
+  inside?: string;
+};
 /** The reviewed version of Cloudflare's MIT-licensed security-audit skill. */
 export const securityAudit: SkillSpec = {
   name: "security-audit",
   url: "https://github.com/cloudflare/security-audit-skill",
   commit: "ff8913ca900023b4b50b7d0db54fb9c321d7d29f",
+  inside: "skills/security-audit",
 };
 /** A URL never holds a password; a local skill source must be a full folder path. */
 const source = (url: string) => {
@@ -59,20 +66,23 @@ const text = (dir: string, path: string) => {
 export async function skill(home: string, spec: SkillSpec, o: { log?: (line: string) => void } = {}): Promise<Skill> {
   if (!/^[0-9a-f]{40}$/.test(spec.commit)) throw Error("Pin the skill to a full commit SHA.");
   const log = o.log ?? (() => {});
-  const dir = join(home, "skills", spec.name);
+  const root = join(home, "skills", spec.name);
+  // A repository can hold more than the skill: the skill is the folder that holds SKILL.md, at `inside`.
+  if (spec.inside && !/^[\w.-]+(\/[\w.-]+)*$/.test(spec.inside)) throw Error("The skill's place inside its repository is a relative path of plain names.");
+  const dir = spec.inside ? join(root, ...spec.inside.split("/")) : root;
   const where = source(spec.url);
   const install = async () => {
     log("Fetching " + spec.name + " at " + spec.commit.slice(0, 12));
-    rmSync(dir, { recursive: true, force: true });
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    await run(["clone", "--quiet", "--no-checkout", where, dir], { ms: 10 * 60000 });
-    await run(["-C", dir, "checkout", "--detach", "--quiet", spec.commit]);
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+    await run(["clone", "--quiet", "--no-checkout", where, root], { ms: 10 * 60000 });
+    await run(["-C", root, "checkout", "--detach", "--quiet", spec.commit]);
   };
   const state = async () => {
     try {
       return {
-        at: await run(["-C", dir, "rev-parse", "HEAD"]),
-        dirty: await run(["-C", dir, "status", "--porcelain", "--", "."]),
+        at: await run(["-C", root, "rev-parse", "HEAD"]),
+        dirty: await run(["-C", root, "status", "--porcelain", "--", "."]),
       };
     } catch {
       return { at: "", dirty: "" };
@@ -84,6 +94,7 @@ export async function skill(home: string, spec: SkillSpec, o: { log?: (line: str
   now = await state();
   if (now.at !== spec.commit || now.dirty)
     throw Error(spec.name + " is at " + now.at.slice(0, 12) + (now.dirty ? " with local changes" : "") + ", not at the reviewed commit.");
+  if (!existsSync(join(dir, "SKILL.md"))) throw Error("There is no skill at " + (spec.inside ?? ".") + " in " + spec.name + " at " + now.at.slice(0, 12) + ".");
   log(spec.name + " at " + now.at.slice(0, 12));
   return { name: spec.name, dir, commit: spec.commit, read: (path) => text(dir, path) };
 }
