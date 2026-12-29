@@ -9,6 +9,7 @@ import { redact } from "../../packages/reports/index.ts";
 import { dropped as droppedList } from "../../packages/reports/normalize.ts";
 import { missing, probe, ProviderError } from "../../packages/providers/index.ts";
 import { isHost } from "../../packages/providers/address.ts";
+import { readCharter } from "../../packages/runner/charter.ts";
 import { analyze } from "../../packages/agent/index.ts";
 import { verifyFixes } from "../../packages/agent/verify.ts";
 import { ask } from "../../packages/agent/ask.ts";
@@ -17,7 +18,7 @@ import type { State, Decision } from "../../packages/shared/state.ts";
 import { allowed } from "../../packages/policy/index.ts";
 import { sha256 as digest } from "../../packages/shared/seal.ts";
 import { account, actor, guestCookie, locate, site, type Space } from "./account.ts";
-import { jobs, sitesOn, startCheck } from "./jobs.ts";
+import { jobs, engagementsOn, sitesOn, startCheck } from "./jobs.ts";
 import { runner } from "./runner.ts";
 import { hooks } from "./hooks.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
@@ -205,6 +206,62 @@ app.all("/api/:action", async (c) => {
       .bind(id)
       .all<{ results: string | null }>();
     return c.json({ sites: results.map((r) => ({ ...r, results: r.results ? JSON.parse(r.results) : [] })) });
+  }
+  if (action === "engagements" && c.req.method === "GET") {
+    if (!engagementsOn(c.env)) throw bad("This server runs no engagements.");
+    // Read-only, so no sweep writes here: what a broken-off run would settle is worked out, not stored.
+    const now = Date.now();
+    const { results } = await db
+      .prepare(
+        `SELECT j.id,j.status,j.created,j.deadline,j.runner,s.hash,s.plan,s.status step,s.lease,e.progress,e.result
+         FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0 LEFT JOIN engagements e ON e.job=j.id
+         WHERE j.space=? AND j.kind='engagement' ORDER BY j.created DESC LIMIT 50`,
+      )
+      .bind(id)
+      .all<{
+        id: string; status: string; created: number; deadline: number; runner: string | null;
+        hash: string; plan: string; step: string; lease: number | null; progress: string | null; result: string | null;
+      }>();
+    return c.json({
+      engagements: results.map((r) => {
+        let status = r.status;
+        // Past its deadline it is called off; a step whose lease ran out may have acted, so it is unknown.
+        if ((status === "queued" || status === "running") && r.deadline <= now) status = "cancelled";
+        else if ((status === "queued" || status === "running") && r.step === "running" && r.lease !== null && r.lease <= now) status = "unknown";
+        let said: ReturnType<typeof readCharter> | null = null;
+        try {
+          said = readCharter(r.plan);
+        } catch {
+          // Written by another version of Xenon: the hash still identifies what was signed.
+        }
+        const progress = r.progress ? (JSON.parse(r.progress) as { at: number; phase: string; done: number; note?: string }) : null;
+        return {
+          id: r.id,
+          name: said?.name ?? null,
+          status,
+          created: r.created,
+          deadline: r.deadline,
+          runner: r.runner,
+          hash: r.hash,
+          step: r.step,
+          // The charter as it was signed, but not who authorized it or the runner's own words:
+          // those stay with passkey holders on the web.
+          charter: said && {
+            targets: said.targets,
+            intensity: said.intensity,
+            rps: said.rps,
+            minutes: said.minutes,
+            excludedPaths: said.excludedPaths,
+            engine: said.engine,
+            report: said.report,
+            authorization: said.authorization.basis,
+          },
+          // A runner that was killed leaves its last words behind; after a minute they are old.
+          progress: progress && now - progress.at < 60000 ? progress : null,
+          result: r.result ? JSON.parse(r.result) : null,
+        };
+      }),
+    });
   }
   if (c.req.method !== "POST") throw bad();
   const body = await c.req.json().catch(() => {

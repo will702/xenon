@@ -39,10 +39,16 @@ it("lets an agent that tests use the belt and the MCP tools listed for it, and n
 });
 it("keeps an engagement behind a passkey account that types its name", () => {
   expect(gate("run-engagement")).toBe("confirm");
-  for (const name of ["engage", "engagements", "engagement-progress"]) {
+  for (const name of ["engage", "engagement-progress"]) {
     expect(allowed("account", name), name).toBe(true);
     for (const actor of ["owner", "client", "agent:triage", "agent:pentest"] as const) expect(allowed(actor, name), actor).toBe(false);
   }
+  // The list is read by a passkey account in full on the jobs road, and by a client key only as
+  // the sanitized read-only view of the API's own road; the jobs road refuses a key before policy.
+  expect(allowed("account", "engagements")).toBe(true);
+  expect(allowed("client", "engagements")).toBe(true);
+  for (const actor of ["owner", "agent:triage", "agent:pentest", "agent:audit", "agent:fix", "runner"] as const)
+    expect(allowed(actor, "engagements"), actor).toBe(false);
   for (const name of ["belt", "engagement", "engaged"]) expect(allowed("runner", name), name).toBe(true);
   // An audit made by hand is handed over by a runner, and by nobody else: not from the web, not by a model.
   expect(allowed("runner", "audited")).toBe(true);

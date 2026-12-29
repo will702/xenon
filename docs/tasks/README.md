@@ -6,6 +6,7 @@ Keadaan per 19 Desember 2026, `main` di `d9ba22e`. Baca dulu [status.md](../arch
 |---|---|---|
 | Backend | [backend.md](backend.md) | Job, API, live probing, event, keandalan |
 | Agent integrations | [agent-integrations.md](agent-integrations.md) | Connector, scanner, MCP, agen |
+| Engagements | [engagements.md](engagements.md) | Pengujian keamanan jarak jauh di atas rel runner (E1–E7, di cabang `feat/engagements`) |
 
 ## Tujuan
 
@@ -77,18 +78,32 @@ Setiap event juga memuat `id`, `type`, `created` dan tautan ke Xenon. Judul temu
 |---|---|---|
 | Token GitHub, GitLab, Jira, Linear | Mesin runner atau CLI, dari environment | Server tidak pernah memegang akses ke kode atau pelacak tugas |
 | URL webhook | Server, tersegel | Event terjadi di server. URL itu sendiri adalah rahasia |
+| Token ARTEX (`XENON_ARTEX_TOKEN`) | Mesin runner, dari environment | ARTEX adalah layanan terpisah yang dihubungi runner, bukan server |
 
 Pakai token yang berbeda untuk membaca temuan, untuk push dan untuk tiket, masing-masing dengan izin sesempit mungkin.
+
+### 5. Engagement
+
+Pengujian keamanan jarak jauh di balik flag `engagements` (butuh `jobs` + `accounts`), mati secara bawaan. Aturan "hanya GET" untuk pemeriksaan situs **tidak berubah**; engagement adalah pengecualian yang disengaja dan terpisah. Rincian milestone E1–E7 ada di [engagements.md](engagements.md).
+
+- Satu engagement adalah job `kind: engagement`, action `run-engagement`, gate `confirm`. Plan-nya adalah charter JSON kanonik (`packages/runner/charter.ts`): target, aturan, catatan otorisasi, engine, dan apa yang terjadi pada laporan.
+- Satu-satunya keputusan manusia adalah charter: pemegang passkey mengetik nama engagement dan menandatanganinya. Setelah itu tidak ada yang berhenti menunggu.
+- Runner memverifikasi tanda tangan passkey terhadap passkey yang di-pin, lalu menandai nonce terpakai di disk — jalur `setProbe` tidak berubah.
+- Network menegakkan charter, bukan prompt: proxy egress tumbuh dari "443 ke host terdaftar" menjadi "persis host, port dan laju ini", gagal tertutup, di-resolve ulang setiap 5 menit. Alat yang tidak bisa bekerja lewat proxy tidak dikirim.
+- Target `owned` dibuktikan ulang di awal dengan bukti DNS/berkas yang sudah ada; target `authorized` membawa catatan bertanda tangan (holder, reference, valid-until). Target privat ditolak di v1.
+- Temuan kembali sebagai SARIF 2.1.0 lewat impor yang sudah ada; bukti mentah tetap di runner (`~/.xenon/engagements/<job>/`, 0600), hanya kutipan dan hash yang berpindah.
+- Membaca kembali: web (passkey saja) dan alat MCP read-only `list_engagements` / `get_engagement` lewat `GET /api/engagements` yang disanitasi. Klien tidak pernah memulai atau menyetujui; jalur jobs yang menampilkan charter utuh menolak kunci bearer sebelum policy ditanyakan.
+- Event `engagement.started` dan `engagement.finished` hanya memuat jumlah per tingkat.
 
 ## Aturan yang tidak boleh dilanggar
 
 - **Ditolak bila tidak terdaftar.** Action baru harus masuk ke `packages/policy/index.ts` beserta tesnya.
 - **Agen dan kunci klien tidak pernah memutuskan.** Menyetujui, menolak dan menutup tiket tetap dilakukan manusia di web.
 - **Runner tidak percaya pada server.** Yang mengubah sistem lain lewat push, pull request atau infrastruktur perlu tanda tangan passkey yang diperiksa runner sendiri.
-- **Hanya situs milik sendiri.** Bukti kepemilikan diulang di setiap pemeriksaan, hanya `GET`, paling banyak satu permintaan per detik.
+- **Hanya situs milik sendiri.** Bukti kepemilikan diulang di setiap pemeriksaan, hanya `GET`, paling banyak satu permintaan per detik. Engagement di balik flag `engagements` adalah pengecualian yang disengaja: scope-nya ditegakkan proxy egress dari charter yang ditandatangani, bukan dari aturan ini.
 - **Semua data dari luar tidak tepercaya,** termasuk jawaban API GitHub dan teks temuan. Validasi dengan Zod dan batasi ukurannya.
 - **Hasil yang tidak jelas tidak diulang.** Baca dulu keadaan sebenarnya.
-- **Fitur baru di balik `XENON_FEATURES`,** mati secara bawaan. Nama baru: `webhooks` dan `tickets`.
+- **Fitur baru di balik `XENON_FEATURES`,** mati secara bawaan. Nama baru: `webhooks`, `tickets` dan `engagements`.
 - **Tidak ada SDK penyedia.** Ikuti `packages/runner/github.ts`: `fetch`, `redirect: "error"`, batas waktu, dan `send` yang bisa diganti saat tes.
 
 ## Cara kerja

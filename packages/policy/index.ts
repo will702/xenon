@@ -59,7 +59,9 @@ const servers: Partial<Record<Actor, ReadonlySet<string>>> = {
 const rules: Record<Actor, ReadonlySet<string>> = {
   owner: new Set([...own, "register"]),
   account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress", "hooks", "hook-add", "hook-test", "hook-switch", "hook-drop", "send-ticket", "set-probe", "engage", "engagements", "engagement-progress"]),
-  client: new Set(work),
+  // A client key reads the engagement list on the API's own read-only road. The jobs road that
+  // shows a charter in full refuses any key but a passkey session before policy is ever asked.
+  client: new Set([...work, "engagements"]),
   // Site results are context for triage, never proof about a finding in code.
   "agent:triage": new Set([...read, "site_results", "propose", "defer", "finish"]),
   "agent:verify": new Set([...read, "compare_reports", "verify"]),

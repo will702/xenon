@@ -154,6 +154,57 @@ it("exists only where the flag is on, and only for a passkey account", async () 
   expect((await runnerKey("approve", {})).status).toBe(401);
   expect((await read(await s.web.go("jobs"))).engagements).toBe(true);
 });
+it("lets a client key read the list, sanitized, and never start, approve or read a charter in full", async () => {
+  const off = harness({ XENON_FEATURES: "accounts,jobs", XENON_ORIGIN: origin });
+  const away = jar(off);
+  await away.go("session", {});
+  await away.go("account/register", passkey(origin).create(await read(await away.go("account/register-options", { name: "t" }))));
+  const offKey = (await read(await away.go("key", { version: (await read(await away.go("state"))).version }))).key;
+  const offRead = await off.app.request("http://localhost/api/engagements", { headers: { authorization: "Bearer " + offKey } }, off.env);
+  expect(offRead.status).toBe(400);
+  const s = await setup();
+  // One engagement, signed and claimed, so there is something to read.
+  const { job, e, step } = await s.held();
+  expect((await s.call("authorize", { ...step, live })).out.ok).toBe(true);
+  expect((await s.call("engagement", { job, n: 0, progress: { phase: "scanning", done: 3 } })).status).toBe(200);
+  const { key } = await read(await s.web.go("key", { version: (await read(await s.web.go("state"))).version }));
+  const as = (path: string, body?: object) =>
+    s.h.app.request("http://localhost/api/" + path, {
+      method: body ? "POST" : "GET", body: body && JSON.stringify(body),
+      headers: { "content-type": "application/json", authorization: "Bearer " + key },
+    }, s.h.env);
+  const listed = await read(await as("engagements"));
+  expect(listed.engagements).toHaveLength(1);
+  const [one] = listed.engagements;
+  expect(one).toMatchObject({ id: job, name: "Shop spring", hash: e.hash, status: "running", step: "running", runner: s.me.id });
+  expect(one.progress).toMatchObject({ phase: "scanning", done: 3 });
+  // The charter as it was signed, but not who authorized it, nor the runner's own words.
+  expect(one.charter).toMatchObject({ intensity: "passive", rps: 10, minutes: 60, engine: "xenon", report: "import", authorization: "authorized" });
+  expect(one.charter.targets).toEqual([{ kind: "host", host: "shop.example.com" }]);
+  expect(JSON.stringify(one)).not.toContain("Acme Ltd");
+  expect(JSON.stringify(one)).not.toContain("Contract 42");
+  expect(one.output).toBeUndefined();
+  // Starting one, and the roads that show a charter in full, stay with a passkey.
+  const version = (await read(await s.web.go("state"))).version;
+  expect((await as("engagements", { version })).status).toBe(400);
+  expect((await as("jobs/engage", { charter: made(), runner: s.me.id })).status).toBe(401);
+  expect((await as("jobs/engagements")).status).toBe(401);
+  // A guest is not a passkey account either, on either road.
+  const guest = s.h.browser();
+  await guest("session", {});
+  expect((await guest("engagements")).status).toBe(400);
+  expect((await guest("jobs/engagements")).status).toBe(401);
+  // What a broken-off run would settle is worked out when read, not written: past its deadline
+  // it reads as called off, and a step whose lease ran out as unknown.
+  s.h.db.prepare("UPDATE jobs SET deadline=? WHERE id=?").run(Date.now() - 1000, job);
+  expect((await read(await as("engagements"))).engagements[0].status).toBe("cancelled");
+  s.h.db.prepare("UPDATE jobs SET deadline=? WHERE id=?").run(Date.now() + 86400000, job);
+  s.h.db.prepare("UPDATE steps SET lease=? WHERE job=?").run(Date.now() - 1000, job);
+  expect((await read(await as("engagements"))).engagements[0].status).toBe("unknown");
+  // And the stored status is untouched by reading it.
+  expect((s.h.db.prepare("SELECT status FROM jobs WHERE id=?").get(job) as { status: string }).status).toBe("running");
+  expect((s.h.db.prepare("SELECT status FROM steps WHERE job=?").get(job) as { status: string }).status).toBe("running");
+});
 it("makes one charter at a time, for a runner that has tools and an authorization that lasts", async () => {
   const s = await setup();
   const refuse = async (c: object, status: number, runner = s.me.id) => {
