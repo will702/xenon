@@ -9,13 +9,17 @@ export const examples: Event[] = [
   { id: crypto.randomUUID(), created: new Date(0).toISOString(), link: "https://xenon.example/", type: "site.problem", host: "shop.example.com", check: "Cookies" },
   { id: crypto.randomUUID(), created: new Date(0).toISOString(), link: "https://xenon.example/", type: "fix.state", finding: "XE-101", state: "merged" },
   { id: crypto.randomUUID(), created: new Date(0).toISOString(), link: "https://xenon.example/", type: "ticket.approved", ticket: "TK-1", level: "error" },
+  { id: crypto.randomUUID(), created: new Date(0).toISOString(), link: "https://xenon.example/", type: "engagement.started", job: "j1", name: "Shop spring test" },
+  { id: crypto.randomUUID(), created: new Date(0).toISOString(), link: "https://xenon.example/", type: "engagement.finished", job: "j1", name: "Shop spring test", levels: { error: 1, note: 3 }, state: "done" },
 ];
 it("knows every event of the contract and nothing more", () => {
-  expect(eventTypes.sort()).toEqual(["approval.waiting", "fix.state", "report.imported", "site.problem", "ticket.approved"]);
+  expect(eventTypes.sort()).toEqual(["approval.waiting", "engagement.finished", "engagement.started", "fix.state", "report.imported", "site.problem", "ticket.approved"]);
   for (const e of examples) expect(event.parse(e)).toEqual(e);
   // A title, path or secret is not part of any event.
   expect(() => event.parse({ ...examples[0], title: "password=hunter2" })).toThrow();
   expect(() => event.parse({ ...examples[3], path: "src/a.ts" })).toThrow();
+  // Nor is a target of an engagement.
+  expect(() => event.parse({ ...examples[5], host: "shop.example.com" })).toThrow();
 });
 it("calls services only over HTTPS, without redirects, and says nothing of the answer when it fails", async () => {
   for (const answer of failures(token)) {

@@ -5,11 +5,11 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import before from "../../fixtures/before.json" with { type: "json" };
 import after from "../../fixtures/after.json" with { type: "json" };
-import { align, parse, compare, redact } from "../../packages/reports/index.ts";
-import { coverage } from "../../packages/reports/coverage.ts";
-import { describe, dropped as droppedList, merge, normalize } from "../../packages/reports/normalize.ts";
+import { redact } from "../../packages/reports/index.ts";
+import { dropped as droppedList } from "../../packages/reports/normalize.ts";
 import { missing, probe, ProviderError } from "../../packages/providers/index.ts";
 import { isHost } from "../../packages/providers/address.ts";
+import { readCharter } from "../../packages/runner/charter.ts";
 import { analyze } from "../../packages/agent/index.ts";
 import { verifyFixes } from "../../packages/agent/verify.ts";
 import { ask } from "../../packages/agent/ask.ts";
@@ -18,10 +18,11 @@ import type { State, Decision } from "../../packages/shared/state.ts";
 import { allowed } from "../../packages/policy/index.ts";
 import { sha256 as digest } from "../../packages/shared/seal.ts";
 import { account, actor, guestCookie, locate, site, type Space } from "./account.ts";
-import { jobs, sitesOn, startCheck } from "./jobs.ts";
+import { jobs, engagementsOn, sitesOn, startCheck } from "./jobs.ts";
 import { runner } from "./runner.ts";
 import { hooks } from "./hooks.ts";
 import { deliver, raise, soon, type Raised } from "./events.ts";
+import { importReport } from "./report.ts";
 import { change, createSpace, erase, leased, sample } from "./space.ts";
 import { checkpoint, latest, publishes, type Publishing } from "./checkpoint.ts";
 import { choose, connect, disconnect, forget, type Settings } from "./engine.ts";
@@ -206,6 +207,62 @@ app.all("/api/:action", async (c) => {
       .all<{ results: string | null }>();
     return c.json({ sites: results.map((r) => ({ ...r, results: r.results ? JSON.parse(r.results) : [] })) });
   }
+  if (action === "engagements" && c.req.method === "GET") {
+    if (!engagementsOn(c.env)) throw bad("This server runs no engagements.");
+    // Read-only, so no sweep writes here: what a broken-off run would settle is worked out, not stored.
+    const now = Date.now();
+    const { results } = await db
+      .prepare(
+        `SELECT j.id,j.status,j.created,j.deadline,j.runner,s.hash,s.plan,s.status step,s.lease,e.progress,e.result
+         FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0 LEFT JOIN engagements e ON e.job=j.id
+         WHERE j.space=? AND j.kind='engagement' ORDER BY j.created DESC LIMIT 50`,
+      )
+      .bind(id)
+      .all<{
+        id: string; status: string; created: number; deadline: number; runner: string | null;
+        hash: string; plan: string; step: string; lease: number | null; progress: string | null; result: string | null;
+      }>();
+    return c.json({
+      engagements: results.map((r) => {
+        let status = r.status;
+        // Past its deadline it is called off; a step whose lease ran out may have acted, so it is unknown.
+        if ((status === "queued" || status === "running") && r.deadline <= now) status = "cancelled";
+        else if ((status === "queued" || status === "running") && r.step === "running" && r.lease !== null && r.lease <= now) status = "unknown";
+        let said: ReturnType<typeof readCharter> | null = null;
+        try {
+          said = readCharter(r.plan);
+        } catch {
+          // Written by another version of Xenon: the hash still identifies what was signed.
+        }
+        const progress = r.progress ? (JSON.parse(r.progress) as { at: number; phase: string; done: number; note?: string }) : null;
+        return {
+          id: r.id,
+          name: said?.name ?? null,
+          status,
+          created: r.created,
+          deadline: r.deadline,
+          runner: r.runner,
+          hash: r.hash,
+          step: r.step,
+          // The charter as it was signed, but not who authorized it or the runner's own words:
+          // those stay with passkey holders on the web.
+          charter: said && {
+            targets: said.targets,
+            intensity: said.intensity,
+            rps: said.rps,
+            minutes: said.minutes,
+            excludedPaths: said.excludedPaths,
+            engine: said.engine,
+            report: said.report,
+            authorization: said.authorization.basis,
+          },
+          // A runner that was killed leaves its last words behind; after a minute they are old.
+          progress: progress && now - progress.at < 60000 ? progress : null,
+          result: r.result ? JSON.parse(r.result) : null,
+        };
+      }),
+    });
+  }
   if (c.req.method !== "POST") throw bad();
   const body = await c.req.json().catch(() => {
     throw bad();
@@ -258,52 +315,16 @@ app.all("/api/:action", async (c) => {
     const raw = demo ? (action === "import" ? before : after) : body.report;
     // Clients normalize big files before sending; what they left out is only shown, never trusted further.
     const told = droppedList.catch([]).parse(body.dropped ?? []);
-    let normal: ReturnType<typeof normalize>;
+    let made: Awaited<ReturnType<typeof importReport>>;
     try {
-      normal = normalize(raw);
+      made = await importReport(c.env.REPORTS, id, data, raw, told, action, demo);
     } catch (e) {
-      throw bad(e instanceof z.ZodError ? e.issues[0].message : (e as Error).message);
+      if (e instanceof HTTPException) throw e;
+      throw bad((e as Error).message);
     }
-    const findings = await parse(normal.report).catch(() => {
-      throw bad("This report could not be read after normalizing it. Use a SARIF 2.1.0 report.");
-    });
-    const left = merge(told, normal.dropped),
-      lost = left.reduce((n, d) => n + d.count, 0);
-    const report = crypto.randomUUID();
-    const copy = JSON.stringify(findings);
-    evidence = await digest(copy);
-    await c.env.REPORTS.put(id + "/" + report, copy);
-    if (action === "import") {
-      data.demo = demo;
-      data.findings = findings;
-      data.report = report;
-      delete data.run;
-      delete data.after;
-      delete data.coverage;
-      delete data.verification;
-      data.decisions = [];
-      data.chat = [];
-      if (left.length) data.dropped = left;
-      else delete data.dropped;
-      delete data.afterDropped;
-      const levels: Record<string, number> = {};
-      for (const f of findings) levels[f.level] = (levels[f.level] ?? 0) + 1;
-      raised.push({ type: "report.imported", levels });
-      event = "Report imported · " + findings.length + " findings · " + (lost ? lost + " left out · " : "") + report;
-    } else {
-      data.after = align(data.findings, findings);
-      // The normalized report: a run that lost results there proves no coverage.
-      data.coverage = coverage(normal.report, compare(data.findings, findings).missing);
-      delete data.verification;
-      if (left.length) data.afterDropped = left;
-      else delete data.afterDropped;
-      event =
-        "Follow-up loaded · " +
-        compare(data.findings, findings).missing.length +
-        " not seen · " +
-        (lost ? lost + " left out · " : "") +
-        report;
-    }
+    event = made.event;
+    evidence = made.evidence;
+    raised.push(...made.raised);
   } else if (action === "analyze") {
     if (data.decisions.length)
       throw bad("Import a new report before running another analysis.");

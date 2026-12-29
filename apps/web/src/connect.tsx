@@ -3,6 +3,7 @@ import { Code } from "./parts.tsx";
 import { Account } from "./account.tsx";
 import { Engine } from "./engine.tsx";
 import { Runners } from "./runners.tsx";
+import { Engage } from "./engage.tsx";
 import { Hooks } from "./hooks.tsx";
 import type { View } from "../../../packages/shared/state.ts";
 
@@ -67,6 +68,7 @@ node apps/cli/main.ts analyze`}
       </section>
       <Account state={state} sync={sync} />
       {state.accounts && <Runners state={state} busy={!!busy} sync={sync} />}
+      {state.accounts && <Engage state={state} busy={!!busy} sync={sync} />}
       {state.accounts && <Hooks />}
       <Engine state={state} busy={busy} sync={sync} />
     </>

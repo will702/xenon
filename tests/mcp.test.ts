@@ -78,6 +78,9 @@ it("drives triage over MCP but cannot approve", async () => {
     expect((await data("get_finding_evidence", { id: run.drafts[0].id })).proposal.id).toBe(run.drafts[0].id);
     expect((await call("decide_ticket")).isError).toBe(true);
     expect((await call("verify_fixes")).isError).toBe(true);
+    // Engagements are read only here, and only where the server runs them: this one does not.
+    expect((await call("list_engagements")).isError).toBe(true);
+    expect((await call("get_engagement", { id: "x" })).isError).toBe(true);
     expect(await data("import_report", { path: "fixtures/after.json", mode: "follow_up" })).toMatchObject({
       mode: "follow_up",
       findings: 5,
@@ -99,7 +102,7 @@ it("drives triage over MCP but cannot approve", async () => {
     server.close();
   }
 });
-it("serves thirteen tools, three resources and one prompt over MCP stdio with no approval capability", async () => {
+it("serves fifteen tools, three resources and one prompt over MCP stdio with no approval capability", async () => {
   const client = new Client({ name: "test", version: "1" });
   try {
     await client.connect(
@@ -114,10 +117,12 @@ it("serves thirteen tools, three resources and one prompt over MCP stdio with no
       "compare_reports",
       "draft_remediation_plan",
       "get_decisions",
+      "get_engagement",
       "get_finding_evidence",
       "get_proposals",
       "get_site_results",
       "import_report",
+      "list_engagements",
       "list_findings",
       "list_projects",
       "list_sites",

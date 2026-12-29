@@ -1,0 +1,4 @@
+debug: true
+cookies:
+  secure: false
+  httpOnly: false
