@@ -10,6 +10,16 @@ export const event = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("site.problem"), host: z.string().max(253), check: z.string().max(60) }).strict(),
   z.object({ ...base, type: z.literal("fix.state"), finding: z.string().max(20), state: z.string().max(30) }).strict(),
   z.object({ ...base, type: z.literal("ticket.approved"), ticket: z.string().max(20), level }).strict(),
+  // The name is the one the person typed and signed. Targets and findings are not part of it.
+  z.object({ ...base, type: z.literal("engagement.started"), job: z.string().max(100), name: z.string().max(60) }).strict(),
+  z.object({
+    ...base,
+    type: z.literal("engagement.finished"),
+    job: z.string().max(100),
+    name: z.string().max(60),
+    levels: z.partialRecord(level, z.number().int().min(0)),
+    state: z.enum(["done", "stopped", "failed"]),
+  }).strict(),
 ]);
 export type Event = z.infer<typeof event>;
 export type EventType = Event["type"];

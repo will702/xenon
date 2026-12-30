@@ -1,6 +1,6 @@
 # Status and known gaps
 
-As of 24 December 2026, on the branch `feat/motion-and-connectors`, not yet merged or deployed.
+As of 29 December 2026, on the branch `feat/engagements` (Stage 7, not yet merged or deployed; the flag is off by default). Stages 0–6 and B1–B8/A1–A8 as below.
 
 ## Progress
 
@@ -27,9 +27,10 @@ As of 24 December 2026, on the branch `feat/motion-and-connectors`, not yet merg
 | B8 | The server checks a DNS proof of ownership itself; a runner process killed with SIGKILL mid pull request leaves one pull request after recovery; turning `infra` off refuses approving, authorizing, reading the approval and finishing | none | On branch; the SIGKILL test during `terraform apply` with remote state was not written |
 | A7 | GitLab: merge requests in the shape of `github.ts`, chosen by the remote's host; refusals are a `Refused` error type instead of GitHub's wording; findings from a job artifact (SARIF or GitLab's report, only known fields read) with `xenon pull gitlab`; the never-a-second-pull-request test passes through the GitLab client | none | On branch; tested against a fake GitLab only |
 | A8 | MCP `list_sites`, `get_site_results`, `check_site` through client-key routes `GET /api/sites` and `POST /api/check-site` (sites already added only, 10 minutes apart, never adding, removing or switching one on); triage tool `site_results` with aliased hosts, as context only; the fix agent may suggest a probe, kept as a draft (`fixes.probe`, migration 0015) until a person asks and signs it through B4 | none | On branch. Real providers, a real GitHub pull request and a real public site were not run |
-| Web | Integrations in Connect: GitHub Issues, Jira and Linear receive tickets straight from the server; GitHub and GitLab findings are pulled by the server and imported by the browser the usual way. Tokens sealed (`integrations`, migration 0016). One ticket per tracker even with two clicks; a lost answer stays pending until Check again. Live probing steps shown in Production sites; Webhooks shown right after signing in; webhook form laid out | `integrations` | On branch; real services not tried |
+| 7 (E1–E7) | Engagements: a passkey-signed charter (`packages/runner/charter.ts`) becomes a `run-engagement` job at the typed-name `confirm` gate; the runner verifies the signature itself; the egress proxy enforces exactly the charter's hosts, ports and rate (`proxy.ts`, `sandbox.ts` `gate()`); tool belt of seven typed tools (`belt.ts`) with a pentest agent whose findings need verbatim quotes and are replayed once (`packages/agent/engage.ts`); MCP client with Chrome DevTools and REA/Ghidra as containers (`mcp.ts`, `servers.ts`, `docker/`); ARTEX as a separate engine over its REST API with after-the-fact scope audit (`artex.ts`); the security-audit skill run by hand (`xenon runner audit`, `packages/runner/audit.ts`); read-only MCP `list_engagements`/`get_engagement` through a sanitized `GET /api/engagements`; events `engagement.started`/`engagement.finished`; migration 0016 (`engagements`, `runners.belt`) | `engagements` (needs `jobs` + `accounts`) | On branch `feat/engagements`, commits 31b0407..E7. Not run against a real site, real ARTEX, or a real target at any intensity |
+| Web | Integrations in Connect: GitHub Issues, Jira and Linear receive tickets straight from the server; GitHub and GitLab findings are pulled by the server and imported by the browser the usual way. Tokens sealed (`integrations`, migration 0017). One ticket per tracker even with two clicks; a lost answer stays pending until Check again. Live probing steps shown in Production sites; Webhooks shown right after signing in; webhook form laid out | `integrations` | On branch; real services not tried |
 
-**Checks at this commit:** `npm test` with Docker 252 passed and 1 skipped; `node tests/runner.live.ts` passed; `npm run e2e` passed on the Node server and on local Workers; the Docker image builds and answers its health check.
+**Checks at this commit:** `npm run build` green; `npm test` with Docker 382 passed and 1 skipped (the opt-in jsdom test); `npm run e2e` passed on the local Node server (wrangler dev, all 16 migrations applied). The E5 commit recorded 374 passed / 1 skipped. Still owed for Stage 7: a real passive run against a user-owned site, and Stop/SIGKILL against a live engagement — see below.
 
 **Fixed before release:** the 19 December branch would not have started on Workers (a string exported from the entry module), and every webhook and DNS proof would have failed there (`redirect: "error"`). Node tests could not see either; both now have a test. OSV-Scanner also reported paths inside its sandbox instead of the repository; its sandbox test, never run before, now passes.
 
@@ -62,10 +63,14 @@ As of 24 December 2026, on the branch `feat/motion-and-connectors`, not yet merg
 - **Package installs from the real npm registry** inside the sandbox.
 - **Passkey sign-up on the deployed instance.** The browser test there covers the guest flow only.
 - **Any provider other than Cloudflare** for infrastructure. It is configuration only.
+- **A real engagement against a real target.** Every engagement test runs against local fakes and Docker-gated seams; no run at any intensity has touched a real site, and no `owned` authorization has been re-proven against a real DNS zone for an engagement. One real passive run against a site the user owns is still owed.
+- **A real ARTEX instance.** The engine is tested against a fake of its REST API; no task has been created on a real ARTEX, and its after-the-fact scope audit has never seen real coverage or egress data.
+- **A real browser or REA container inside an engagement.** The MCP client is tested against an in-process fixture and the engagement tests use fake image names; the real `xenon/chrome` and `xenon/rea` images exist on the build machine, but no test drove them, and Chrome honouring the proxy variables inside the cage was not verified against a real site.
+- **Stop and SIGKILL mid-engagement against a live run.** Both are tested at the job and session level (cancel within one renewal, recovery settling once); no real runner process was killed during a real engagement.
 
 ## Not built
 
-- **The typed-confirmation gate.** The brief asks for a recent sign-in and a typed name before deleting data, rotating secrets or changing IAM or DNS. The policy table has that gate, but no flow uses it. Through Terraform these changes use the infrastructure gate: a passkey signature over the exact plan, with deletions marked.
+- **The typed-confirmation gate for destructive Terraform changes.** The brief asks for a recent sign-in and a typed name before deleting data, rotating secrets or changing IAM or DNS. The gate now has one flow — `run-engagement`, where a passkey holder types the engagement name and signs the charter. Through Terraform these changes still use the infrastructure gate: a passkey signature over the exact plan, with deletions marked.
 - **Merge and deploy by the agent.** A person merges and deploys. Xenon only observes both.
 - **Server-side proof of site ownership by file.** The server checks a DNS proof itself (TXT through DNS over HTTPS), but takes the runner's word for a file proof, since it never opens addresses people type.
 - **Streaming in the screens.** Adapters support it; answers arrive as tool calls.

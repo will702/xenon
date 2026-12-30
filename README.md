@@ -41,12 +41,13 @@
 | 🛠️ | **Runner dan perbaikan** | Di komputer Anda: kode berjalan di sandbox Docker, Xenon sendiri yang menjalankan tes dan pemindai, lalu membuka pull request. |
 | 🌐 | **Pemeriksaan situs produksi** | Hanya `GET` ke situs yang terbukti milik Anda; mengikuti perbaikan sampai terlihat di produksi. |
 | 🏗️ | **Perubahan infrastruktur** | Terraform dari kode yang sudah di-merge, bawaannya Cloudflare, setelah persetujuan atas rencana persis. |
+| 🎯 | **Engagement** | Pengujian keamanan jarak jauh di komputer Anda: charter yang Anda tanda tangani dengan passkey, scope ditegakkan network, temuan kembali sebagai SARIF. |
 
-Empat baris terakhir adalah fitur opsional di balik `XENON_FEATURES`.
+Lima baris terakhir adalah fitur opsional di balik `XENON_FEATURES`.
 
 ## Status dan celah yang diketahui
 
-Keenam tahap pengembangan sudah di-merge ke `main`. Rincian lengkap ada di [docs/architecture/status.md](docs/architecture/status.md), dan pembagian tugas lanjutan di [docs/tasks](docs/tasks/README.md). Ringkasnya:
+Keenam tahap pengembangan sudah di-merge ke `main`. Tahap 7 (engagement) ada di cabang `feat/engagements`, belum di-merge, dengan flag yang mati secara bawaan. Rincian lengkap ada di [docs/architecture/status.md](docs/architecture/status.md), dan pembagian tugas lanjutan di [docs/tasks](docs/tasks/README.md). Ringkasnya:
 
 **Belum diverifikasi dengan layanan sungguhan:**
 - Model sungguhan dari dua penyedia (perlu kunci API, berbayar). Yang lolos adalah model tiruan lewat keempat adapter.
@@ -471,6 +472,24 @@ Untuk penyedia lain, ganti nilainya, bukan kodenya:
 State harus disimpan di backend jarak jauh yang host-nya ada di `hosts`, dan token baca perlu bisa membacanya. `"state": "runner"` menyimpan berkas state di komputer runner dan hanya untuk mencoba.
 
 **Batasnya:** kode Terraform yang sudah di-merge bisa membaca kedua token (ekspresi seperti `file()` berjalan di proses yang sama), jadi tinjau pull request infrastruktur seperti kode yang memegang kunci. Rencana memperlihatkan apa yang dilaporkan Terraform; provider bisa melakukan lebih dari itu. Siapa pun yang bisa memakai Docker di komputer runner dapat melihat token selama perintah berjalan. Hapus, rotasi rahasia, IAM dan DNS lewat jalur ini memakai gerbang yang sama (persetujuan passkey atas rencana persis), belum gerbang ketik-nama yang terpisah. Belum pernah dicoba terhadap akun Cloudflare sungguhan.
+
+### Engagement: pengujian keamanan jarak jauh
+
+Perlu `XENON_FEATURES=accounts,jobs,engagements` di server, dan runner yang sudah dipasangkan; `node apps/cli/main.ts runner belt` melaporkan Docker, image, model, dan apa yang kurang. Berbeda dari pemeriksaan situs — yang tetap hanya `GET` — engagement boleh aktif, tetapi hanya di dalam scope yang Anda tandatangani.
+
+Alurnya: buka halaman **Engage** di Connect → tulis charter → baca apa yang akan terjadi → ketik nama engagement dan tanda tangani dengan passkey. Setelah itu tidak ada yang menunggu persetujuan lagi; runner yang dipasangkan menjalankannya di dalam network yang menegakkan charter itu.
+
+- **Charter** (`packages/runner/charter.ts`) adalah JSON kanonik yang dibaca, diketik namanya, dan ditandatangani: hingga 20 target (host persis, `*.domain`, atau CIDR IPv4 /24–/32 yang seluruhnya publik), intensitas `passive`/`standard`/`intrusive`, maksimal 50 koneksi baru per detik, maksimal 240 menit, path yang dikecualikan, catatan otorisasi (`owned` — dibuktikan ulang di awal dengan bukti DNS/berkas yang sama seperti pemeriksaan situs — atau `authorized` dengan holder, reference dan valid-until), engine `xenon` atau `artex`, dan laporan `import` (menggantikan laporan workspace) atau `manual` (menunggu seseorang mengimpor).
+- **Scope ditegakkan network, bukan prompt.** Proxy egress runner tumbuh dari "443 ke host terdaftar" menjadi persis host, port dan laju dari charter; setiap alat, browser dan server MCP harus lewat situ, dan alat yang tidak bisa tidak dikirim. Alamat di-resolve di host runner, jawaban non-publik ditolak, di-resolve ulang setiap 5 menit; gagal tertutup. Target privat ditolak di v1.
+- **Tool belt** (`packages/runner/belt.ts`): `port_scan`, `http_probe`, `crawl`, `vuln_scan`, `fuzz`, `xss_check`, `sqli_check` — argumen bertipe, pembungkus yang membangun argv, intensitas minimum per alat. Tidak ada yang membanjiri, menurunkan ketersediaan atau mengubah tampilan, di intensitas mana pun, dan model tidak bisa menambahkannya; `sqli_check` hanya deteksi.
+- **Agen pentest** (`packages/agent/engage.ts`) hanya boleh melaporkan temuan bila targetnya ada di charter dan kutipannya muncul persis di keluaran alat yang ditangkap untuk target itu; setelah selesai Xenon memutar ulang panggilan persis setiap temuan satu kali, dan yang tidak terbukti lagi ditandai `needs_validation`.
+- **Browser dan REA** lewat server MCP dalam kontainer (`packages/runner/mcp.ts`, `packages/runner/servers.ts`): Chrome DevTools masuk network engagement di belakang proxy yang sama; `node apps/cli/main.ts runner rea <path>` menganalisis satu artefak lokal dengan Ghidra di sandbox read-only, tanpa model.
+- **ARTEX** sebagai engine terpisah lewat REST API-nya sendiri (`XENON_ARTEX_URL` dan `XENON_ARTEX_TOKEN` di mesin runner): task dibuat dengan persis target charter, dan scope diaudit setelah fakta lewat coverage dan egress — aset di luar charter ditandai di laporan dan ledger, tidak dicegah.
+- **Bukti** tetap di runner di `~/.xenon/engagements/<job>/` (0600); yang berpindah hanya kutipan, jumlah dan hash. Temuan kembali sebagai SARIF 2.1.0 lewat impor yang sudah ada, jadi triase, tiket dan webhook bekerja seperti biasa. Lease diperbarui setiap 15 detik; **Stop** mematikan kontainer alat dalam satu renewal, dan runner yang di-SIGKILL meninggalkan step `unknown` yang diselesaikan recovery sekali.
+- **Membaca kembali:** halaman Engage (passkey saja) dan alat MCP read-only `list_engagements` / `get_engagement`. Kunci klien hanya mendapat tampilan yang disanitasi lewat `GET /api/engagements` — tanpa holder/referensi otorisasi dan tanpa keluaran runner — dan tidak pernah bisa memulai atau menyetujui.
+- **Audit kode dengan tangan:** `node apps/cli/main.ts runner audit <proyek> [--import|--follow-up]` menjalankan skill security-audit yang di-pin dengan loop agen Xenon sebagai reviewer (butuh `"shareCode": true`), menyimpan SARIF di `~/.xenon/audits`, dan menyerahkannya ke workspace lewat step `audited` khusus runner.
+
+**Batasnya:** intensitas `intrusive` adalah eksploitasi otonom — akun bisa terkunci dan log target akan menampakkannya; scope ARTEX didelegasikan, bukan ditegakkan Xenon; hanya target publik di v1; log egress dibatasi 500 baris dan sengaja kehilangan catatan lalu-lintas yang diizinkan. Belum pernah dijalankan terhadap situs sungguhan.
 
 **Yang diberikan sandbox:** setiap perintah berjalan di kontainer sekali pakai tanpa root, tanpa jaringan, tanpa kredensial, tanpa folder komputer Anda dan tanpa soket Docker, dengan batas CPU, memori, proses, disk dan waktu. Saat `install`, hanya registri yang terdaftar yang bisa dihubungi, dan hanya berkas paket (`manifests`) yang ada di sana. Tes selalu berjalan di sandbox baru. Pemindai memakai sandbox baru, dan jaringannya mati saat kode ada di dalamnya; npm audit hanya menerima dua berkas paket.
 

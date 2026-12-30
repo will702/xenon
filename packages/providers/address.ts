@@ -1,5 +1,5 @@
 import { ProviderError, type Fetch } from "./types.ts";
-const v4 = (ip: string) => {
+export const v4 = (ip: string) => {
   const parts = ip.split(".").map(Number);
   return parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n < 256)
     ? parts
@@ -75,7 +75,8 @@ export const isHost = (host: string) => {
 export const checkAddresses = (list: string[]) => {
   if (!list.length || !list.every(isPublic)) throw new ProviderError("address");
 };
-async function resolve(host: string): Promise<string[]> {
+/** A and AAAA answers through DNS over HTTPS, so the machine's own resolver settings never matter. */
+export async function resolve(host: string): Promise<string[]> {
   const found = await Promise.all(
     ["A", "AAAA"].map(async (type) => {
       const res = await fetch(

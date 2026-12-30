@@ -13,6 +13,8 @@ const names: Record<string, string> = {
   "site.problem": "A site shows a new problem",
   "fix.state": "A fix reaches a new state",
   "ticket.approved": "A ticket is approved",
+  "engagement.started": "An engagement starts on a runner",
+  "engagement.finished": "An engagement ends",
 };
 const kinds = { slack: "Slack", discord: "Discord", webhook: "Webhook" } as const;
 /** Only shown on servers that send webhooks, to accounts with a passkey. */
