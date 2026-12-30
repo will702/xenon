@@ -58,7 +58,7 @@ const servers: Partial<Record<Actor, ReadonlySet<string>>> = {
 };
 const rules: Record<Actor, ReadonlySet<string>> = {
   owner: new Set([...own, "register"]),
-  account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress", "hooks", "hook-add", "hook-test", "hook-switch", "hook-drop", "send-ticket", "set-probe", "engage", "engagements", "engagement-progress", "integrations", "integration-add", "integration-test", "integration-drop", "integration-pull", "integration-send", "integration-recheck"]),
+  account: new Set([...own, "passkey", "open", "create", "remove", "save-key", "jobs", "cancel", "approve", "pair", "revoke", "judge", "add-site", "switch-site", "drop-site", "check-now", "site-progress", "hooks", "hook-add", "hook-test", "hook-switch", "hook-drop", "send-ticket", "set-probe", "engage", "engagements", "engagement-progress", "integrations", "integration-add", "integration-test", "integration-drop", "integration-pull", "integration-send", "integration-recheck", "scan-repo"]),
   // A client key reads the engagement list on the API's own read-only road. The jobs road that
   // shows a charter in full refuses any key but a passkey session before policy is ever asked.
   client: new Set([...work, "engagements"]),
@@ -73,7 +73,7 @@ const rules: Record<Actor, ReadonlySet<string>> = {
   // It reads, and hands in what it found. A second run of it checks each finding.
   "agent:audit": new Set(["list_files", "read_file", "search_code", "submit_unit_findings", "verdict"]),
   // It asks and reports. Approving is for people.
-  runner: new Set(["propose", "claim", "approval", "authorize", "finish", "unknown", "settle", "fixed", "reached", "open-fixes", "site", "site-proof", "site-report", "landed", "renew", "trackers", "exported", "belt", "engagement", "engaged", "audited"]),
+  runner: new Set(["propose", "claim", "approval", "authorize", "finish", "unknown", "settle", "fixed", "reached", "open-fixes", "site", "site-proof", "site-report", "landed", "renew", "trackers", "exported", "scanned", "belt", "engagement", "engaged", "audited"]),
 };
 /** What a step of a job needs before it runs. `confirm` also asks to type the target's name. */
 export type Gate = "auto" | "approve" | "confirm";
@@ -84,6 +84,8 @@ const gates = new Map<string, Gate>([
   ["edit", "auto"],
   ["commit", "auto"],
   ["check-site", "auto"],
+  // Clones and reads code in the sandbox with the network off; nothing outside changes.
+  ["scan-repo", "auto"],
   // Automatic, so a dishonest server could make tickets in trackers the runner's owner allowed.
   ["send-ticket", "auto"],
   ["push", "approve"],

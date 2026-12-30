@@ -296,6 +296,10 @@ Gunakan data sintetis yang telah disamarkan. Lihat [contoh awal](fixtures/before
 
 Satu ruang demo menyimpan satu laporan aktif dan satu pembanding. R2 menyimpan salinan terstruktur dengan penyamaran dasar. D1 menyimpan keadaan, keputusan, penolakan terakhir (maksimal 50) dan riwayat. Kuki merupakan akses pemilik ruang demo, tanpa pengelolaan identitas organisasi. Ruang milik akun tidak kedaluwarsa dan dihapus lewat **Connect**. Kedaluwarsa membatasi akses, data tersimpan hingga dibersihkan operator. Jangan gunakan data pelanggan. Batasi biaya model di akun penyedia sebelum membuka demo.
 
+### Scan dari link
+
+Di **Review**, kotak **Scan a repository**: tempel alamat repositori (`https://github.com/org/repo`, GitLab, atau host `https://` publik lain), pilih branch bila perlu, lalu **Scan**. Runner yang terakhir aktif mengambil satu commit (clone dangkal) ke salinannya sendiri, memindainya dengan Semgrep, Gitleaks, Trivy dan Checkov di sandbox dengan jaringan mati, lalu menyerahkan SARIF-nya. Scan pertama menggantikan data contoh sebagai laporan aktif; scan berikutnya menjadi follow-up, sehingga keputusan tetap ada. Pemindai yang gagal dilewati dan disebutkan. Perlu `XENON_FEATURES=accounts,jobs`, akun passkey, dan `xenon runner start` yang berjalan. Repositori private perlu `XENON_GIT_TOKEN` untuk host-nya di komputer runner. Runner hanya mau mengambil alamat `https://` di host publik, tidak pernah folder di komputernya sendiri, apa pun yang diminta server.
+
 ### Pemindaian otomatis dari CI
 
 `.github/workflows/xenon-scan.yml` memindai repositori ini dengan Semgrep di setiap push ke `main` dan mengirim hasilnya ke Xenon sebagai follow-up, tanpa upload manual. Isi secret `XENON_KEY` (kunci klien dari **Connect** › **Create key**, sebaiknya di ruang kerja akun passkey karena ruang tamu kedaluwarsa) dan variabel `XENON_URL` di pengaturan repositori. Jalankan sekali dengan tangan (**Actions** › **Xenon scan** › **Run workflow**, mode `import`) supaya hasil pertama menjadi laporan aktif; setelah itu setiap push hanya menambah follow-up dan tidak menghapus keputusan. Tanpa `XENON_URL` workflow ini dilewati.

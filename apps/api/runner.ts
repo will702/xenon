@@ -399,6 +399,29 @@ runner.post("/:step", async (c) => {
   }
   if (step === "authorize")
     return c.json({ ok: await authorize(db, held, me.id, z.object({ live }).parse(body).live, now) });
+  if (step === "scanned") {
+    if (held.action !== "scan-repo") throw refuse("That step scans nothing.");
+    const input = z.object({ report: z.record(z.string(), z.unknown()), commit: z.string().regex(/^[0-9a-f]{40}$/) }).parse(body);
+    const plan = JSON.parse(held.plan) as { url: string; mode: "auto" | "import" | "follow-up" };
+    // Read again: the scan took a while, and the workspace may have changed meanwhile.
+    const row = (await db.prepare("SELECT * FROM spaces WHERE id=?").bind(me.space).first<Space>())!;
+    const data: State = JSON.parse(row.data);
+    // The first real scan replaces the sample; after that a scan is a follow-up, which keeps every decision.
+    const as = plan.mode === "import" || (plan.mode === "auto" && (data.demo || !data.findings.length)) ? "import" : "compare";
+    let made: Awaited<ReturnType<typeof importReport>>;
+    try {
+      made = await importReport(c.env.REPORTS, me.space, data, input.report, [], as);
+    } catch (e) {
+      throw refuse((e as Error).message);
+    }
+    const json = JSON.stringify(data);
+    if (new TextEncoder().encode(json).length > 1500000) throw refuse("This workspace is full.");
+    const changed = await change(db, row, { json, event: made.event + " · scan of " + clean(plan.url) + " · commit " + input.commit.slice(0, 12), actor: "runner", evidence: made.evidence });
+    const [done] = await db.batch([changed, ...raise(c.env, db, me.space, made.raised, { sql: "EXISTS(SELECT 1 FROM spaces WHERE id=? AND head=?)", binds: [me.space, changed.head] })]);
+    if (!done.meta.changes) throw refuse("This workspace is busy. Try again.", 409);
+    soon(c, deliver(c.env, { space: me.space }));
+    return c.json({ ok: true, as: as === "import" ? "new report" : "follow-up" });
+  }
   if (step === "exported") {
     if (held.action !== "send-ticket") throw refuse("That step sends no ticket.");
     await exported(job, n, z.object({ url: z.string().url().max(500) }).parse(body).url);

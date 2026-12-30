@@ -41,6 +41,12 @@ await check("analyze + approve → ticket TK-1", async () => {
 });
 await check("Tickets offers the web tracker in Send to tracker", async () => { await page.getByRole("combobox", { name: /Tracker for TK-1/ }).waitFor({ timeout: 8000 }); const opts = await page.getByRole("combobox", { name: /Tracker for TK-1/ }).locator("option").allTextContents(); if (!opts.some((o) => o.includes("team"))) throw Error(JSON.stringify(opts)); });
 await check("Send to tracker answers in the page (fails without real GitHub)", async () => { await page.getByRole("button", { name: "Send to tracker" }).first().click(); await page.waitForTimeout(6000); });
+await check("Scan a repository: shown, and says when no runner is paired", async () => {
+  await page.evaluate(() => { location.hash = "console/review"; }); await page.waitForTimeout(800);
+  await page.getByLabel("Repository address").fill("https://github.com/org/repo");
+  await page.getByRole("button", { name: "Scan", exact: true }).click();
+  await page.getByText("Scanning needs a runner", { exact: false }).waitFor({ timeout: 8000 });
+});
 await check("finding sheet opens (probe form needs a runner-known site)", async () => { await page.evaluate(() => { location.hash = "console/review"; }); await page.waitForTimeout(800); await page.locator("button.row").first().click(); await page.getByRole("dialog").waitFor({ timeout: 5000 }); });
 console.log(results.join("\n"));
 const bad = calls.filter((c) => / 5\d\d$/.test(c));

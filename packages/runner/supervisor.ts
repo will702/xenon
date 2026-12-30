@@ -13,7 +13,9 @@ import { gitlab } from "./gitlab.ts";
 import { Refused } from "./forge.ts";
 import { isTest } from "./guard.ts";
 import { pullText, type Record } from "./pull.ts";
-import { openRepo, remote, type Repo, type Token } from "./git.ts";
+import { openRepo, remote, type Repo, type Token, type Work } from "./git.ts";
+import { repoUrl } from "./repo-url.ts";
+import { scanWork } from "./scan.ts";
 import type { Project } from "./session.ts";
 import { mostProbes, probe, probeId } from "./probe.ts";
 import { access, infraPlan, isInfra, planning, readInfra, type Target } from "./infra.ts";
@@ -127,6 +129,8 @@ export function supervisor(o: {
   log?: (line: string) => void;
   /** How trackers are reached; replaced in tests. */
   send?: typeof fetch;
+  /** How a pasted repository is fetched and scanned; replaced in tests. */
+  scanning?: { fetch?: (url: string, ref: string) => Promise<{ commit: string; work: Work }>; scan?: typeof scanWork };
   /** For a test: how names resolve, and addresses it may call a lab. Never honoured elsewhere. */
   resolve?: (host: string) => Promise<string[]>;
   lab?: string[];
@@ -695,6 +699,61 @@ export function supervisor(o: {
      * A check someone started from the web. The server names the host; only a project
      * in projects.json with exactly that site can be checked, whatever the server says.
      */
+    /**
+     * Someone pasted a repository's address in the web. Fetch one commit into a copy of our
+     * own, scan it in the sandbox with the network off, and hand over the SARIF. Only https
+     * on a public host: never a folder on this machine, whatever the server says.
+     */
+    async scanRepo(step: Step) {
+      const plan = z
+        .strictObject({
+          url: z.string(), ref: z.string().optional(), mode: z.enum(["auto", "import", "follow-up"]),
+          scanners: z.array(z.enum(["semgrep", "gitleaks", "trivy", "checkov", "osv-scanner"])).optional(),
+        })
+        .parse(JSON.parse(step.plan));
+      const url = repoUrl(plan.url);
+      const stop = new AbortController();
+      const keep = setInterval(
+        () => void call("renew", { job: step.job, n: step.n }).then((r) => r.ok || stop.abort(), () => {}),
+        3 * 60000,
+      );
+      try {
+        const fetchRepo =
+          o.scanning?.fetch ??
+          (async (where: string, ref: string) => {
+            // The Git token goes only to its own host.
+            const token = o.token && o.token.host === new URL(where).host ? o.token : undefined;
+            const repo = await openRepo(join(home, "scans", (await sha256(where)).slice(0, 32)), where, { token });
+            const commit = await repo.fetch(ref, { depth: 1 });
+            return { commit, work: await repo.work(commit) };
+          });
+        const { commit, work } = await fetchRepo(url, plan.ref ?? "HEAD").catch((e: Error) => {
+          throw Error("The repository could not be fetched: " + e.message.slice(0, 200) + " Is it public, or is XENON_GIT_TOKEN set for its host?");
+        });
+        const scan = o.scanning?.scan ?? scanWork;
+        const runs: Run[] = [],
+          skipped: string[] = [];
+        for (const name of plan.scanners ?? ["semgrep", "gitleaks", "trivy", "checkov"]) {
+          if (stop.signal.aborted) throw Error("The scan was cancelled.");
+          try {
+            runs.push(await scan(name, work, stop.signal));
+          } catch (e) {
+            skipped.push(name + " (" + (e as Error).message.slice(0, 120) + ")");
+          }
+        }
+        if (!runs.length) throw Error("No scanner could run: " + skipped.join("; "));
+        const { report, dropped } = toSarif(runs);
+        const { as } = (await call("scanned", { job: step.job, n: step.n, report, commit })) as { as: string };
+        const found = runs.reduce((n, r) => n + r.results.length, 0);
+        return [
+          `Scanned ${url} at ${commit.slice(0, 12)}: ${found} results from ${runs.map((r) => r.tool.driver.name).join(", ")}, kept as a ${as}.`,
+          ...(dropped ? [dropped + " results over the limit were left out."] : []),
+          ...(skipped.length ? ["Skipped: " + skipped.join("; ") + "."] : []),
+        ].join(" ");
+      } finally {
+        clearInterval(keep);
+      }
+    },
     async checkNow(step: Step) {
       const name = Object.keys(o.projects).find((n) => o.projects[n].site?.host === step.plan);
       if (!name) throw Error("No project on this runner checks " + step.plan.slice(0, 253) + ".");
@@ -949,6 +1008,7 @@ export function supervisor(o: {
       try {
         if (step.action === "change-infrastructure" && isInfra(step.plan)) result = { ok: true, output: await change(step) };
         else if (step.action === "check-site") result = { ok: true, output: await this.checkNow(step) };
+        else if (step.action === "scan-repo") result = { ok: true, output: await this.scanRepo(step) };
         else if (step.action === "send-ticket") result = { ok: true, output: await this.sendTicket(step) };
         else if (step.action === "set-probe") result = { ok: true, output: await this.setProbe(step) };
         else if (step.action === "run-engagement") result = await this.runEngagement(step, await this.engage(step));
