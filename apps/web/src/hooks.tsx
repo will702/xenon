@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { View } from "../../../packages/shared/state.ts";
-import { request } from "./lib.ts";
+import { request, type Sync } from "./lib.ts";
 import { Code } from "./parts.tsx";
 
 type Hook = {
@@ -18,7 +18,7 @@ const names: Record<string, string> = {
 };
 const kinds = { slack: "Slack", discord: "Discord", webhook: "Webhook" } as const;
 /** Only shown on servers that send webhooks, to accounts with a passkey. */
-export function Hooks({ state }: { state: View }) {
+export function Hooks({ state, sync }: { state: View; sync: Sync }) {
   const [list, setList] = useState<{ events: string[]; hooks: Hook[] }>();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -35,7 +35,8 @@ export function Hooks({ state }: { state: View }) {
     } catch (e) {
       setNote((e as Error).message);
     } finally {
-      await load();
+      // Adding, switching and removing write to the log, so the rest of the page catches up.
+      await Promise.all([load(), sync()]);
       setBusy(false);
     }
   };

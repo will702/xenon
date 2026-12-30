@@ -32,7 +32,8 @@ export function Integrations({ state, sync }: { state: View; sync: Sync }) {
     } catch (e) {
       setNote((e as Error).message);
     } finally {
-      await load();
+      // Adding, removing and sending write to the log, so the rest of the page catches up.
+      await Promise.all([load(), sync()]);
       setBusy(false);
     }
   };

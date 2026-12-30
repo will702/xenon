@@ -71,7 +71,7 @@ node apps/cli/main.ts analyze`}
       {state.accounts && <Runners state={state} busy={!!busy} sync={sync} />}
       {state.accounts && <Engage state={state} busy={!!busy} sync={sync} />}
       {state.accounts && <Integrations state={state} sync={sync} />}
-      {state.accounts && <Hooks state={state} />}
+      {state.accounts && <Hooks state={state} sync={sync} />}
       <Engine state={state} busy={busy} sync={sync} />
     </>
   );
