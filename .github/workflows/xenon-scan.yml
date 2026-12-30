@@ -1,0 +1,52 @@
+# Scans this repository with Semgrep and sends the result to Xenon, with no manual upload.
+#
+# Needs, under Settings > Secrets and variables > Actions:
+#   - secret   XENON_KEY: a client key from Xenon's Connect page (Create key)
+#   - variable XENON_URL: the Xenon address, e.g. https://xenon.example.workers.dev
+#
+# First time: run it by hand (Actions > Xenon scan > Run workflow) with mode "import", so the
+# scan becomes the active report. After that every push to main sends a follow-up, which keeps
+# every decision and ticket and shows what is still there, not seen and new.
+name: Xenon scan
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "follow-up keeps decisions; import replaces the active report"
+        type: choice
+        options: [follow-up, import]
+        default: follow-up
+
+permissions:
+  contents: read
+
+concurrency:
+  group: xenon-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Without a key there is nothing to send to; say so instead of failing.
+    if: ${{ vars.XENON_URL != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Scan with Semgrep
+        run: >-
+          docker run --rm -v "$PWD:/src" -w /src
+          semgrep/semgrep@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40
+          semgrep scan --sarif --metrics=off --config p/default --output results.sarif
+          --exclude fixtures --exclude tests .
+      - name: Send to Xenon
+        uses: ./actions/import
+        with:
+          file: results.sarif
+          url: ${{ vars.XENON_URL }}
+          key: ${{ secrets.XENON_KEY }}
+          mode: ${{ inputs.mode || 'follow-up' }}
