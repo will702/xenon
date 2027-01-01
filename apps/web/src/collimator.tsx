@@ -6,12 +6,14 @@ import {
   Scene,
   ShaderMaterial,
   Vector2,
+  Vector4,
   WebGLRenderer,
 } from "three";
 import {
   COLLIMATOR_FRAGMENT_SHADER,
   COLLIMATOR_VERTEX_SHADER,
 } from "./collimator.glsl.ts";
+import { getOpticalFrame } from "./optical-motion.ts";
 
 /**
  * Three.js Xe-54 Optical Collimator Stage (mounted exclusively on #product).
@@ -62,6 +64,9 @@ export default function CollimatorStage({ busy = false }: { busy?: boolean }) {
       uScroll: { value: 0 },
       uVelocity: { value: 0 },
       uBusy: { value: 0 },
+      uFocusX: { value: 0 },
+      uSection: { value: new Vector4(0, 0, 0, 0) },
+      uTamper: { value: 0 },
     };
 
     const material = new ShaderMaterial({
@@ -107,11 +112,15 @@ export default function CollimatorStage({ busy = false }: { busy?: boolean }) {
 
     const renderFrame = (now: number) => {
       if (contextLost || document.hidden) return;
-      const targetScroll = readScroll();
+      const frame = getOpticalFrame();
+      const targetScroll = frame.limit > 1 ? frame.progress : readScroll();
       const delta = targetScroll - currentScroll;
-      currentScroll += delta * 0.055;
-      currentVelocity +=
-        (Math.max(-1, Math.min(1, delta * 6.5)) - currentVelocity) * 0.1;
+      currentScroll += delta * 0.14;
+      const targetVel =
+        Math.abs(frame.velocity) > 0.001
+          ? frame.velocity
+          : Math.max(-1, Math.min(1, delta * 6.5));
+      currentVelocity += (targetVel - currentVelocity) * 0.16;
       currentPointer.lerp(targetPointer, 0.055);
       currentBusy += ((busyRef.current ? 1 : 0) - currentBusy) * 0.08;
 
@@ -120,6 +129,14 @@ export default function CollimatorStage({ busy = false }: { busy?: boolean }) {
       uniforms.uVelocity.value = currentVelocity;
       uniforms.uPointer.value.copy(currentPointer);
       uniforms.uBusy.value = currentBusy;
+      uniforms.uFocusX.value = frame.focusX;
+      uniforms.uSection.value.set(
+        frame.processAmt,
+        frame.privacyAmt,
+        frame.verifyAmt,
+        frame.footerAmt,
+      );
+      uniforms.uTamper.value = frame.tamperAmt;
 
       renderer.render(scene, camera);
       raf = window.requestAnimationFrame(renderFrame);

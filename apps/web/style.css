@@ -146,20 +146,34 @@ svg {
   transform: scaleX(0);
 }
 
-@supports (animation-timeline: scroll()) {
-  .xe-scroll-beam {
-    animation: xe-beam-progress linear both;
-    animation-timeline: scroll(root);
-  }
+/* Lenis Inertia Core Rules (CSP-Safe, Zero Sticky Breakage) */
+html.lenis,
+html.lenis body {
+  height: auto;
 }
 
-@keyframes xe-beam-progress {
-  from {
-    transform: scaleX(0);
-  }
-  to {
-    transform: scaleX(1);
-  }
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+
+.lenis:not(.lenis-autoToggle).lenis-stopped {
+  overflow: clip;
+}
+
+.lenis [data-lenis-prevent] {
+  overscroll-behavior: contain;
+}
+
+/* Masked Line-by-Line Reveal Wrappers (Descender-Safe) */
+.xe-mask-wrap {
+  display: block;
+  overflow: hidden;
+  padding-bottom: 0.08em;
+}
+
+.xe-mask-inner {
+  display: block;
+  will-change: transform, opacity;
 }
 
 .xe-film-grain {
@@ -202,249 +216,96 @@ svg {
 }
 
 /* ==========================================================================
-   Plasma.org Scroll-Linked Fade-In / Scale Small-to-Big / Fade-Out
+   Scroll-Scrubbed Compositor Motion (Driven by Lenis + optical-motion.ts)
    ========================================================================== */
 
-@supports (animation-timeline: scroll()) {
-  .hero .xe-hero-center {
-    animation: xe-hero-push linear both;
-    animation-timeline: scroll(root);
-    animation-range: 0px 640px;
-  }
-
-  .hero .xe-hero-dock {
-    animation: xe-dock-glide linear both;
-    animation-timeline: scroll(root);
-    animation-range: 0px 800px;
-  }
-
-  .hero .xe-hero-backdrop {
-    animation: xe-orb-expand linear both;
-    animation-timeline: scroll(root);
-    animation-range: 0px 760px;
-  }
-
-  .xe-kinetic-stream {
-    animation: xe-stream-glide linear both;
-    animation-timeline: scroll(root);
-  }
+.xe-lens3d-wrap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
-@supports (animation-timeline: view()) {
-  .xe-scroll-scale {
-    animation: xe-plasma-scale linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
+.xe-lens3d-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
 
-  /* Continuous enter -> focus -> exit lifecycle across full viewport */
-  .xe-scroll-reveal {
-    animation: xe-stage-lifecycle linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
+.xe-hero-headline-wrap,
+.xe-hero-sub-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  will-change: transform, opacity;
+}
 
-  .xe-portal-reveal {
-    animation: xe-portal-open linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
+.xe-curtain-stage {
+  position: relative;
+  z-index: 3;
+}
 
-  /* 3-line staggered kinetic manifesto bloom & exit */
-  .xe-m-line.m-1 {
-    animation: xe-line-bloom linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 92%;
-  }
+.xe-curtain-lip {
+  height: 1px;
+  max-width: var(--xe-container);
+  margin: 0 auto;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(186, 230, 253, 0.24) 50%,
+    transparent 100%
+  );
+}
 
-  .xe-m-line.m-2 {
-    animation: xe-line-bloom linear both;
-    animation-timeline: view();
-    animation-range: entry 8% exit 96%;
-  }
+/* Frameless Lusion Editorial Thesis (Zero Box Cutoffs) */
+.xe-editorial-thesis {
+  padding: clamp(44px, 7vh, 96px) 0;
+  display: flex;
+  flex-direction: column;
+  gap: 44px;
+}
 
-  .xe-m-line.m-3 {
-    animation: xe-line-bloom linear both;
-    animation-timeline: view();
-    animation-range: entry 16% exit 100%;
-  }
+.xe-thesis-display {
+  font-family: var(--xe-font-display);
+  font-size: clamp(2.35rem, 5.1vw, 4.65rem);
+  font-weight: 640;
+  letter-spacing: -0.04em;
+  line-height: 1.08;
+  max-width: 19ch;
+  color: var(--xe-ink);
+  text-shadow: 0 12px 44px rgba(4, 7, 16, 0.88);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 
-  /* Inner widget scroll-scrubbed VFX inside #workflow */
-  .xe-funnel-fill {
-    transform-origin: 0 50%;
-    animation: xe-funnel-grow linear both;
-    animation-timeline: view();
-    animation-range: entry 10% cover 46%;
-  }
+.xe-datum-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px;
+  padding-top: 28px;
+  border-top: 1px solid rgba(186, 230, 253, 0.14);
+}
 
-  .xe-mini-trace li:nth-child(1) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 6% cover 30%;
-  }
+.xe-datum-col {
+  display: grid;
+  gap: 6px;
+}
 
-  .xe-mini-trace li:nth-child(2) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 14% cover 38%;
-  }
+.xe-datum-num {
+  font-family: var(--xe-font-display);
+  font-size: clamp(1.5rem, 2.5vw, 2.15rem);
+  font-weight: 680;
+  letter-spacing: -0.03em;
+  color: #f4f7fc;
+  font-variant-numeric: tabular-nums;
+}
 
-  .xe-mini-trace li:nth-child(3) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 22% cover 46%;
-  }
-
-  .xe-mini-trace li:nth-child(4) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 30% cover 54%;
-  }
-
-  .xe-metal-pass {
-    animation: xe-pass-3d linear both;
-    animation-timeline: view();
-    animation-range: entry 0% cover 52%;
-  }
-
-  .xe-stack-visual {
-    animation: xe-parallax-lift linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
-
-  /* Asymmetric bento staggered depth + floating ticket 3D orbit */
-  .xe-bento-card:nth-child(odd) {
-    animation: xe-bento-depth-a linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
-
-  .xe-bento-card:nth-child(even) {
-    animation: xe-bento-depth-b linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
-
-  .xe-float-ticket {
-    animation: xe-ticket-orbit linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
-
-  /* Dual-lens converging counter-slide on #privacy */
-  .privacy .you {
-    animation: xe-lens-left linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
-
-  .privacy .model {
-    animation: xe-lens-right linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
-
-  /* Staggered 4-card cascade on #limits */
-  .limits dl > div:nth-child(1) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 0% cover 32%;
-  }
-
-  .limits dl > div:nth-child(2) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 8% cover 40%;
-  }
-
-  .limits dl > div:nth-child(3) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 14% cover 46%;
-  }
-
-  .limits dl > div:nth-child(4) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 22% cover 54%;
-  }
-
-  /* Monumental XENON 5-letter scroll wave */
-  .xe-monument-char:nth-child(1) {
-    animation: xe-char-wave linear both;
-    animation-timeline: view();
-    animation-range: entry 0% entry 72%;
-  }
-
-  .xe-monument-char:nth-child(2) {
-    animation: xe-char-wave linear both;
-    animation-timeline: view();
-    animation-range: entry 7% entry 79%;
-  }
-
-  .xe-monument-char:nth-child(3) {
-    animation: xe-char-wave-lift linear both;
-    animation-timeline: view();
-    animation-range: entry 14% entry 86%;
-  }
-
-  .xe-monument-char:nth-child(4) {
-    animation: xe-char-wave linear both;
-    animation-timeline: view();
-    animation-range: entry 21% entry 92%;
-  }
-
-  .xe-monument-char:nth-child(5) {
-    animation: xe-char-wave linear both;
-    animation-timeline: view();
-    animation-range: entry 28% entry 98%;
-  }
-
-  .xe-seal-orbit {
-    animation: xe-seal-spin linear both;
-    animation-timeline: view();
-    animation-range: entry 0% exit 100%;
-  }
-
-  .xe-stack-card {
-    animation: xe-card-peel linear both;
-    animation-timeline: view();
-    animation-range: exit-crossing 0% exit-crossing 100%;
-  }
-
-  .xe-flow-rule {
-    transform-origin: 0 50%;
-    animation: xe-funnel-grow linear both;
-    animation-timeline: view();
-    animation-range: entry 4% cover 38%;
-  }
-
-  .xe-flow-col:nth-child(1) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 0% cover 32%;
-  }
-
-  .xe-flow-col:nth-child(2) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 10% cover 42%;
-  }
-
-  .xe-flow-col:nth-child(3) {
-    animation: xe-trace-step linear both;
-    animation-timeline: view();
-    animation-range: entry 20% cover 52%;
-  }
-
-  .xe-bento-card::after,
-  .privacy > div::after,
-  .tamper::after {
-    animation: xe-sheen-sweep linear both;
-    animation-timeline: view();
-    animation-range: entry 10% exit 90%;
-  }
+.xe-datum-col span {
+  font-size: 13.5px;
+  color: var(--xe-ink-secondary);
+  max-width: 28ch;
 }
 
 @keyframes xe-hero-push {
@@ -1571,6 +1432,7 @@ textarea:focus {
    ========================================================================== */
 
 .landing {
+  --xe-footer-h: 472px;
   position: relative;
   min-height: 100dvh;
   overflow-x: clip;
@@ -2458,26 +2320,26 @@ textarea:focus {
 
 @media (min-width: 1024px) {
   .process {
-    min-height: 320vh;
+    min-height: 380vh;
   }
 
   .story {
     position: sticky;
-    top: 64px;
+    top: 56px;
   }
 }
 
 .story {
-  padding: 20px 26px;
+  padding: 18px 24px;
   border-radius: var(--xe-radius-panel);
   background:
-    radial-gradient(110% 80% at 8% 0%, rgba(37, 99, 235, 0.2), transparent 52%),
-    radial-gradient(90% 80% at 96% 100%, rgba(56, 189, 248, 0.14), transparent 50%),
-    rgba(9, 14, 26, 0.9);
-  backdrop-filter: blur(24px);
+    radial-gradient(110% 80% at 8% 0%, rgba(37, 99, 235, 0.16), transparent 52%),
+    radial-gradient(90% 80% at 96% 100%, rgba(56, 189, 248, 0.12), transparent 50%),
+    rgba(8, 12, 23, 0.66);
+  backdrop-filter: blur(22px);
   box-shadow: var(--xe-rim-light), var(--xe-shadow-float);
   display: grid;
-  gap: 16px;
+  gap: 14px;
 }
 
 .story-head {
@@ -2553,16 +2415,29 @@ textarea:focus {
   color: var(--xe-accent);
 }
 
+.xe-stage-readout {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  color: var(--xe-ice);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .story-seal .seal-large {
-  width: 44px;
-  height: 44px;
+  width: 42px;
+  height: 42px;
   color: var(--xe-ice);
 }
 
 .xe-story-grid {
   display: grid;
   grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
-  gap: 20px;
+  gap: 18px;
   align-items: stretch;
 }
 
@@ -2575,7 +2450,7 @@ textarea:focus {
 }
 
 .xe-timeline-steps::before,
-.xe-timeline-steps::after {
+.xe-rail-progress {
   content: "";
   position: absolute;
   left: 5px;
@@ -2589,23 +2464,11 @@ textarea:focus {
   background: rgba(244, 247, 252, 0.1);
 }
 
-.xe-timeline-steps::after {
+.xe-rail-progress {
   background: linear-gradient(180deg, var(--xe-cobalt), var(--xe-accent), var(--xe-verified));
   transform-origin: top center;
-  transform: scaleY(0.25);
-  transition: transform 340ms var(--xe-ease);
-}
-
-.xe-timeline-steps[data-step="1"]::after {
-  transform: scaleY(0.5);
-}
-
-.xe-timeline-steps[data-step="2"]::after {
-  transform: scaleY(0.75);
-}
-
-.xe-timeline-steps[data-step="3"]::after {
-  transform: scaleY(1);
+  transform: scaleY(0.1);
+  pointer-events: none;
 }
 
 .xe-timeline-steps li button {
@@ -2675,50 +2538,44 @@ textarea:focus {
   color: var(--xe-ink-secondary);
 }
 
-/* Right Stage: Miniature Interactive Xenon App Window + Scroll-Driven Virtual Mouse */
+/* Right Stage: Sculptural 3D Prism + Continuously Scrubbed Optical Plates */
 .xe-demo-window {
   position: relative;
   border-radius: 16px;
-  background: #070b14;
+  background: rgba(6, 10, 20, 0.72);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 1px 0 rgba(186, 230, 253, 0.12),
     0 20px 44px -18px rgba(0, 0, 0, 0.85);
   overflow: visible;
   display: flex;
   flex-direction: column;
-  min-height: 296px;
+  min-height: 288px;
 }
 
-/* Virtual Mouse Cursor gliding across .xe-demo-window */
+.xe-prism-layer {
+  position: absolute;
+  inset: 44px 0 0 0;
+  border-radius: 0 0 16px 16px;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.76;
+}
+
+.xe-prism-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Scrubbed Virtual Optical Cursor */
 .xe-ghost-cursor {
   position: absolute;
-  left: calc(100% - 62px);
-  top: 22px;
+  left: 0;
+  top: 0;
   z-index: 8;
   pointer-events: none;
-  transition:
-    left 580ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 580ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.xe-ghost-cursor[data-step="0"] {
-  left: calc(100% - 62px);
-  top: 24px;
-}
-
-.xe-ghost-cursor[data-step="1"] {
-  left: calc(100% - 68px);
-  top: 82px;
-}
-
-.xe-ghost-cursor[data-step="2"] {
-  left: 11.5%;
-  top: 164px;
-}
-
-.xe-ghost-cursor[data-step="3"] {
-  left: calc(100% - 76px);
-  top: 108px;
+  will-change: transform;
 }
 
 .xe-cursor-ripple {
@@ -2761,6 +2618,8 @@ textarea:focus {
 
 /* Mini App Chrome */
 .xe-win-bar {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2768,7 +2627,7 @@ textarea:focus {
   height: 44px;
   padding: 0 12px 0 14px;
   border-radius: 16px 16px 0 0;
-  background: #0d1322;
+  background: rgba(13, 19, 34, 0.88);
 }
 
 .xe-win-brand {
@@ -2855,6 +2714,57 @@ textarea:focus {
 .xe-win-btn.xe-btn-hot {
   background: #f4f7fc;
   color: #060a14;
+}
+
+.xe-win-scrub-track {
+  position: relative;
+  z-index: 2;
+  height: 2px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.06);
+  overflow: hidden;
+}
+
+.xe-win-scrub-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: 0 50%;
+  transform: scaleX(0.08);
+  background: linear-gradient(90deg, var(--xe-cobalt), var(--xe-accent), var(--xe-ice));
+  will-change: transform;
+}
+
+.xe-scrub-viewport {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 240px;
+  padding: 14px 16px 16px;
+}
+
+.xe-stage-plate {
+  display: none;
+  gap: 12px;
+  align-content: start;
+}
+
+.xe-stage-plate[data-active="true"] {
+  display: grid;
+}
+
+@media (min-width: 1024px) and (prefers-reduced-motion: no-preference) {
+  .xe-stage-plate {
+    position: absolute;
+    inset: 14px 16px 16px;
+    display: grid;
+    pointer-events: none;
+    will-change: transform, opacity;
+  }
+
+  .xe-stage-plate[data-active="true"] {
+    pointer-events: auto;
+  }
 }
 
 .xe-win-progress {
@@ -3636,24 +3546,38 @@ textarea:focus {
   gap: var(--xe-space-4);
 }
 
+.xe-tilt-outer {
+  display: flex;
+  will-change: transform;
+}
+
+.xe-tilt-full {
+  width: 100%;
+}
+
+.xe-tilt-inner {
+  width: 100%;
+  height: 100%;
+  will-change: transform;
+}
+
 .xe-bento-card {
   padding: var(--xe-space-6);
   border-radius: var(--xe-radius-panel);
-  background: var(--xe-surface-1);
+  background: rgba(9, 14, 26, 0.58);
   backdrop-filter: blur(20px);
   box-shadow: var(--xe-rim-light), var(--xe-shadow-card);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: var(--xe-space-5);
-  transition:
-    transform var(--xe-med) var(--xe-ease),
-    box-shadow var(--xe-med) var(--xe-ease);
+  transition: box-shadow var(--xe-med) var(--xe-ease);
 }
 
 .xe-bento-card:hover {
-  transform: translateY(-4px);
-  box-shadow: var(--xe-rim-light), var(--xe-shadow-float);
+  box-shadow:
+    inset 0 1px 0 rgba(186, 230, 253, 0.2),
+    var(--xe-shadow-float);
 }
 
 .xe-bento-wide {
@@ -3664,28 +3588,32 @@ textarea:focus {
   grid-column: span 5;
 }
 
-.xe-bento-cobalt {
+.xe-bento-cobalt .xe-bento-card,
+.xe-bento-card.xe-bento-cobalt {
   background:
-    radial-gradient(circle at 12% 10%, rgba(37, 99, 235, 0.24), transparent 54%),
-    var(--xe-surface-1);
+    radial-gradient(circle at 12% 10%, rgba(37, 99, 235, 0.22), transparent 54%),
+    rgba(9, 14, 26, 0.58);
 }
 
-.xe-bento-deep {
+.xe-bento-deep .xe-bento-card,
+.xe-bento-card.xe-bento-deep {
   background:
-    radial-gradient(circle at 86% 14%, rgba(56, 189, 248, 0.16), transparent 54%),
-    var(--xe-void);
+    radial-gradient(circle at 86% 14%, rgba(56, 189, 248, 0.14), transparent 54%),
+    rgba(6, 10, 20, 0.62);
 }
 
-.xe-bento-emerald {
+.xe-bento-emerald .xe-bento-card,
+.xe-bento-card.xe-bento-emerald {
   background:
-    radial-gradient(circle at 88% 84%, rgba(52, 211, 153, 0.18), transparent 54%),
-    var(--xe-surface-1);
+    radial-gradient(circle at 88% 84%, rgba(52, 211, 153, 0.16), transparent 54%),
+    rgba(9, 14, 26, 0.58);
 }
 
-.xe-bento-accent {
+.xe-bento-accent .xe-bento-card,
+.xe-bento-card.xe-bento-accent {
   background:
-    radial-gradient(circle at 92% 12%, rgba(56, 189, 248, 0.22), transparent 54%),
-    var(--xe-surface-1);
+    radial-gradient(circle at 92% 12%, rgba(56, 189, 248, 0.2), transparent 54%),
+    rgba(9, 14, 26, 0.58);
 }
 
 .xe-bento-card h3 {
@@ -3750,18 +3678,23 @@ textarea:focus {
   font-weight: 550;
 }
 
-/* Dual-Lens Smoked-Glass Path-Masking Enclave (#privacy) */
+/* Dual-Lens Translucent X-Ray Split (#privacy) */
+.privacy-wrap {
+  display: grid;
+  gap: var(--xe-space-8);
+  scroll-margin-top: 96px;
+}
+
 .privacy {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--xe-space-5);
-  scroll-margin-top: 96px;
+  gap: var(--xe-space-6);
 }
 
 .privacy > div {
   padding: var(--xe-space-8);
   border-radius: var(--xe-radius-panel);
-  backdrop-filter: blur(24px);
+  backdrop-filter: blur(22px);
   box-shadow: var(--xe-rim-light), var(--xe-shadow-float);
   display: flex;
   flex-direction: column;
@@ -3770,18 +3703,18 @@ textarea:focus {
 
 .you {
   background:
-    radial-gradient(circle at 12% 10%, rgba(37, 99, 235, 0.16), transparent 52%),
-    rgba(10, 15, 28, 0.88);
+    radial-gradient(circle at 12% 10%, rgba(37, 99, 235, 0.14), transparent 52%),
+    rgba(8, 13, 25, 0.56);
 }
 
 .model {
   background:
-    radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.14), transparent 54%),
-    rgba(7, 10, 20, 0.92);
+    radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.12), transparent 54%),
+    rgba(6, 10, 20, 0.64);
 }
 
-.privacy h2 {
-  font-size: clamp(1.6rem, 2.6vw, 2.15rem);
+.privacy h3 {
+  font-size: clamp(1.35rem, 2vw, 1.75rem);
 }
 
 .privacy-title {
@@ -3834,7 +3767,7 @@ textarea:focus {
 .tamper {
   padding: var(--xe-space-8);
   border-radius: var(--xe-radius-panel);
-  background: var(--xe-surface-1);
+  background: rgba(9, 14, 26, 0.62);
   backdrop-filter: blur(22px);
   box-shadow: var(--xe-rim-light), var(--xe-shadow-float);
   display: grid;
@@ -3914,7 +3847,7 @@ textarea:focus {
   border-left: 1px dashed var(--xe-critical);
 }
 
-/* Smoked-Glass Limits & Closing Launch Banner */
+/* Frameless Architectural Limits & Curtain Finale */
 .limits {
   display: grid;
   gap: var(--xe-space-8);
@@ -3924,15 +3857,16 @@ textarea:focus {
 .limits dl {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: var(--xe-space-4);
+  gap: 28px 40px;
 }
 
 .limits dl > div {
-  padding: var(--xe-space-6);
-  border-radius: var(--xe-radius-card);
-  background: rgba(10, 15, 28, 0.88);
-  backdrop-filter: blur(22px);
-  box-shadow: var(--xe-rim-light), var(--xe-shadow-card);
+  padding: 20px 0 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  box-shadow: none;
+  border-top: 1px solid rgba(186, 230, 253, 0.14);
 }
 
 .limits dt {
@@ -3953,10 +3887,10 @@ textarea:focus {
   padding: var(--xe-space-8);
   border-radius: var(--xe-radius-panel);
   background:
-    radial-gradient(circle at 86% 42%, rgba(37, 99, 235, 0.24), transparent 52%),
+    radial-gradient(circle at 86% 42%, rgba(37, 99, 235, 0.22), transparent 52%),
     radial-gradient(circle at 14% 80%, rgba(56, 189, 248, 0.14), transparent 48%),
-    rgba(10, 16, 30, 0.9);
-  backdrop-filter: blur(24px);
+    rgba(9, 14, 26, 0.68);
+  backdrop-filter: blur(22px);
   box-shadow: var(--xe-rim-light), var(--xe-shadow-float);
   display: flex;
   align-items: center;
@@ -3974,13 +3908,63 @@ textarea:focus {
   color: var(--xe-ink-secondary);
 }
 
+.xe-footer-spacer {
+  display: none;
+}
+
 .xe-footer {
+  position: relative;
+  z-index: 2;
+}
+
+.xe-footer-inner {
   max-width: var(--xe-container);
   margin: 0 auto;
   padding: var(--xe-space-8) var(--xe-gutter) var(--xe-space-12);
   display: flex;
   flex-direction: column;
-  gap: var(--xe-space-10);
+  gap: var(--xe-space-8);
+}
+
+@media (min-width: 980px) and (prefers-reduced-motion: no-preference) {
+  .xe-footer-spacer {
+    display: block;
+    height: var(--xe-footer-h);
+    pointer-events: none;
+  }
+
+  .xe-footer {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: var(--xe-footer-h);
+    z-index: 2;
+    display: flex;
+    align-items: flex-end;
+    pointer-events: none;
+    will-change: clip-path;
+    background: linear-gradient(
+      180deg,
+      rgba(6, 8, 14, 0.08) 0%,
+      rgba(6, 8, 14, 0.78) 100%
+    );
+  }
+
+  .xe-footer[data-footer-open="true"] {
+    pointer-events: auto;
+  }
+
+  .xe-footer-inner {
+    width: 100%;
+    padding: 34px var(--xe-gutter) 24px;
+    gap: 24px;
+    will-change: transform, opacity;
+  }
+
+  .xe-monument-char {
+    font-size: clamp(72px, 14.5vw, 184px);
+  }
 }
 
 .xe-sitemap-grid {
@@ -4042,7 +4026,7 @@ textarea:focus {
 .xe-monument-char {
   display: inline-block;
   font-family: var(--xe-font-display);
-  font-size: clamp(76px, 18vw, 224px);
+  font-size: clamp(68px, 13.5vw, 176px);
   font-weight: 750;
   line-height: 0.86;
   letter-spacing: -0.045em;
@@ -6393,6 +6377,7 @@ details[open] > *:not(summary) {
     display: none;
   }
 
+  .xe-datum-strip,
   .xe-primer-grid,
   .xe-bento-hero-row,
   .xe-summary-trio,
@@ -6675,12 +6660,6 @@ details[open] > *:not(summary) {
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  html:has(.landing) {
-    scroll-behavior: smooth;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -6703,13 +6682,29 @@ details[open] > *:not(summary) {
   }
 
   .story-seal,
-  .xe-ghost-cursor {
+  .xe-ghost-cursor,
+  .xe-footer-spacer {
     display: none !important;
+  }
+
+  .xe-footer {
+    position: relative !important;
+    height: auto !important;
+    clip-path: none !important;
+    pointer-events: auto !important;
+  }
+
+  .xe-stage-plate {
+    position: static !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 
   .xe-scroll-scale,
   .xe-scroll-reveal,
-  .xe-stack-card {
+  .xe-stack-card,
+  .xe-mask-inner,
+  .xe-footer-inner {
     opacity: 1 !important;
     transform: none !important;
     filter: none !important;

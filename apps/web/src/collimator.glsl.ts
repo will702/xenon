@@ -18,6 +18,9 @@ uniform vec2 uPointer;
 uniform float uScroll;
 uniform float uVelocity;
 uniform float uBusy;
+uniform float uFocusX;
+uniform vec4 uSection;
+uniform float uTamper;
 
 float hash12(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -61,8 +64,8 @@ void main() {
   float w3 = cos((q.x * 0.85 + q.y * 1.15) * 10.5 - t * 1.15 + uVelocity * 4.5);
   float caustic = pow(clamp(0.5 + 0.5 * (w1 * 0.48 + w2 * 0.34 + w3 * 0.18), 0.0, 1.0), 2.3);
 
-  // Ambient sapphire-cobalt plasma field centered on the optical axis
-  vec2 focal = vec2(0.0, mix(0.06, 0.0, lockDatum));
+  // Ambient sapphire-cobalt plasma field centered on section-coupled optical axis
+  vec2 focal = vec2(uFocusX * 0.34, mix(0.06, 0.0, lockDatum));
   float distFocal = length((q - focal) * vec2(0.72, 1.05));
   float ambientGlow = exp(-distFocal * 1.55);
 
@@ -70,11 +73,12 @@ void main() {
   float cursorDist = length(p - uPointer * vec2(0.45 * aspect, 0.42));
   float cursorFlare = exp(-cursorDist * 2.5) * 0.26;
 
-  // Vertical central collimator aperture slit
+  // Vertical central collimator aperture slit (sharpens in #privacy X-Ray split)
+  float privacyBoost = uSection.y;
   float distSlit = abs(q.x - focal.x);
-  float slitWidth = mix(0.024, 0.007, collimate);
-  float slitMask = exp(-pow(distSlit / max(slitWidth, 0.003), 2.0));
-  float slitHalo = exp(-distSlit * mix(2.3, 4.0, collimate)) * (1.0 - lockDatum * 0.55);
+  float slitWidth = mix(mix(0.024, 0.007, collimate), 0.0045, privacyBoost);
+  float slitMask = exp(-pow(distSlit / max(slitWidth, 0.0028), 2.0));
+  float slitHalo = exp(-distSlit * mix(2.3, 4.2, max(collimate, privacyBoost))) * (1.0 - lockDatum * 0.55);
 
   // Phase 1: Dispersed volumetric plasma caustics
   float scatterEnv = (1.0 - collimate * 0.65) * (1.0 - lockDatum * 0.80);
@@ -128,22 +132,28 @@ void main() {
   float ringInner = exp(-pow((ringR - 0.28) / 0.01, 2.0)) * 0.11 * (1.0 - lockDatum * 0.6);
 
   float busyBoost = 1.0 + uBusy * 0.24 + vel * 0.22;
+  float processBoost = 1.0 + uSection.x * 0.24;
+  float verifyBoost = 1.0 + uSection.z * 0.35;
+  float footerGlow = max(lockDatum, uSection.w * 0.92);
+  vec3 colFault = vec3(0.9569, 0.2824, 0.4196); // #F4486B tamper fault stress
+  vec3 ringTint = mix(colCyan, colFault, uTamper * 0.72);
   vec3 color = mix(colVoid, colDepth, ambientGlow * 0.80);
 
   color += colCobalt * dispersed * 0.42 * busyBoost;
   color += colCyan * dispersed * 0.28 * busyBoost;
-  color += colCobalt * slitHalo * 0.24 * busyBoost;
-  color += colCyan * slitHalo * 0.22 * busyBoost;
-  color += mix(colCyan, colCore, 0.52) * slitMask * (0.34 - lockDatum * 0.16) * busyBoost;
-  color += mix(colCobalt, colCyan, 0.65) * threeBeams * 0.42 * busyBoost;
-  color += mix(colIce, colCore, 0.6) * beamCore * 0.56 * busyBoost;
-  color += colCyan * (tunnelRings + ringOuter + ringInner);
+  color += colCobalt * slitHalo * (0.24 + privacyBoost * 0.16) * busyBoost;
+  color += colCyan * slitHalo * (0.22 + privacyBoost * 0.20) * busyBoost;
+  color += mix(colCyan, colCore, 0.52) * slitMask * (0.34 + privacyBoost * 0.32 - lockDatum * 0.16) * busyBoost;
+  color += mix(colCobalt, colCyan, 0.65) * threeBeams * 0.42 * processBoost * busyBoost;
+  color += mix(colIce, colCore, 0.6) * beamCore * 0.56 * processBoost * busyBoost;
+  color += ringTint * (tunnelRings + ringOuter + ringInner) * verifyBoost;
   color += colIce * tunnelChromaR;
   color += colCobalt * tunnelChromaB;
-  color += colCyan * ripple;
-  color += colCyan * interfWave;
-  color += mix(colCobalt, colCyan, 0.7) * datumGlow * 0.38 * busyBoost;
-  color += colCore * datumCore * 0.80 * busyBoost;
+  color += ringTint * ripple;
+  color += ringTint * interfWave * verifyBoost;
+  color += colFault * uTamper * ambientGlow * 0.18;
+  color += mix(colCobalt, colCyan, 0.7) * exp(-abs(q.y) * 9.0) * footerGlow * 0.38 * busyBoost;
+  color += colCore * exp(-pow(q.y / 0.0032, 2.0)) * footerGlow * 0.80 * busyBoost;
   color += mix(colCobalt, colCyan, 0.5) * cursorFlare;
 
   // Subtle central legibility pocket behind centered hero headline at top of page
