@@ -2,7 +2,7 @@
 
 ## Assets
 
-Provider keys, repository and cloud credentials, source code, findings, approvals, and the integrity of the ledger.
+Provider keys, repository and cloud credentials, source code, findings, approvals, engagement charters and their authorization records, evidence kept on the runner, and the integrity of the ledger.
 
 ## Trust boundaries
 
@@ -40,8 +40,17 @@ Provider keys, repository and cloud credentials, source code, findings, approval
 | Dishonest server | Create tickets in a team's tracker | `send-ticket` is automatic, so a dishonest server can create tickets in trackers the runner's owner listed, with text it chooses. It cannot reach other trackers, read tracker contents beyond its own markers, or learn the token, which stays on the runner. Accepted for now; making it an approved action would remove the risk | B6 |
 | Public tracker | Expose an unfixed problem | No finding title in tickets; paths only with `sharePath`; public GitHub repositories refused without `allowPublic` | B6 |
 | Dishonest server | Point a probe at a page that changes data | A probe from the web is kept only after a passkey signs its exact text, checked on the runner; only GET, only hosts in projects.json. The person still has to read it: a signed `GET /delete?id=1` is still harmful | B4 |
+| Leaked database or dishonest server | Use tokens for trackers, GitHub or GitLab connected in the web | **Changed on request:** with `integrations`, the server holds these tokens, against the original contract that it never holds access to code or trackers. They are sealed with AES-GCM under `XENON_SECRET`, bound to the workspace and integration, never shown again, usable only by a passkey session, and sent only through the checked egress (public HTTPS, DNS checked, pinned in Node, no redirects). Whoever controls the server and its secret can use them. Give each token as little access as it needs; runner-side trackers remain for those who prefer the old contract | Web integrations |
+| Dishonest server | Make a runner read its own machine, or scan anything | A scan from a link is automatic, but the runner takes only an https address on a public host, never a folder; it fetches one commit into a copy of its own without hooks, and scans it with the network off. A dishonest server can still make it download and scan public repositories of its choosing | Scan from a link |
 | Stolen client key or MCP agent | Hammer a site with checks, or change sites | Client keys only read sites and start a check of a site already added, at most once per 10 minutes per site; adding, removing and switching sites needs a passkey session | A8 |
 | Hostile site content | Steer an agent through check details | Triage sees only check names and outcomes with aliased hosts; MCP marks details as untrusted; a suggested probe is only a draft a person signs | A8 |
+| Hostile target content | Steer the pentest agent inside an engagement | Target content is data, never instructions; `report_finding` is refused unless the target is in the charter and its quote appears verbatim in captured output for that target; Xenon replays each finding's exact call once afterwards | 7 |
+| Model inside an engagement | Reach a host, port or rate the charter does not allow | Scope is enforced by the egress proxy, not by prompts: exact name → IP + port + rate rules, fail closed, re-resolved every 5 minutes; tools take typed arguments, never command strings; MCP tools pass exact-name allowlists | 7 |
+| Tool or MCP server from elsewhere | Read the host, its files or its environment | Belt tools run in disposable sandboxes; MCP servers run as `docker run -i` containers with a small default environment, never on the host; everything works through the proxy or is not shipped | 7 |
+| Dishonest or misconfigured ARTEX | Test assets outside the charter | The task is created with exactly the charter targets; coverage and egress are audited after the fact and any outside asset is flagged in the report and the ledger. Not prevented — see known limits | 7 |
+| Stolen client key or MCP agent | Start or approve an engagement, or read a charter in full | Client keys get only the sanitized read-only `GET /api/engagements`; starting and signing need a passkey session that types the engagement name; the jobs road that shows a charter in full refuses any bearer key before policy is asked | 7 |
+| Someone testing targets that are not theirs | Use Xenon against third parties | `owned` targets are re-proven at the start with the existing DNS/file proof; `authorized` targets carry a signed record (holder, reference, valid-until); public addresses only, private refused; intensity, rate and time are bounded by what was signed | 7 |
+| Runner killed mid-engagement | Repeat the run or lose what it found | Lease renewed every 15 s, a refused renewal aborts; the step goes `unknown` after the lease and recovery settles it once as "happened, not repeated"; evidence is persisted on the runner as it goes | 7 |
 
 ## Known limits
 
@@ -60,7 +69,7 @@ Provider keys, repository and cloud credentials, source code, findings, approval
 - **A plan is what Terraform and the provider report.** A provider can do more than its plan says. Only providers on the project's list run, and their signatures are checked by Terraform at download.
 - **Tokens are visible to whoever controls Docker on the runner's machine** while a command runs.
 - **Read and write tokens are only checked to be different values.** Whether the read token really cannot change anything is up to the person who made it.
-- **Deleting data, rotating secrets, IAM and DNS through Terraform use the infrastructure gate:** a passkey signature over the exact plan, with deletions marked. The separate typed-name gate exists in policy but no flow uses it yet.
+- **Deleting data, rotating secrets, IAM and DNS through Terraform use the infrastructure gate:** a passkey signature over the exact plan, with deletions marked. The separate typed-name gate is used by one flow so far: `run-engagement`, where the passkey holder types the engagement name and signs the charter.
 - **Infrastructure changes are untested against a real cloud account.** The tests use Terraform's built-in resource and local state.
 - **The server sees the file names of a proposed push,** and a runner trusts its pinned passkeys until it is paired again.
 - **`xenon scan` still runs scanners on the host.** The sandboxed way is the runner's `scan` tool.
@@ -68,3 +77,10 @@ Provider keys, repository and cloud credentials, source code, findings, approval
 - **Checkpoints show when an account ledger changed.** They hold only hashes, but the timing and number of entries are public.
 - **A lost passkey cannot be recovered.** No email or name is stored, so there is nothing to recover an account with.
 - **A dishonest server can withhold or misreport job state.** It cannot forge an approval, because the runner checks signatures itself. It could have lied about the passkeys at pairing.
+- **An engagement at `intrusive` is autonomous exploitation.** Nothing in the belt floods, degrades availability or defaces, and sqli_check is detection only, but test input is sent to forms and parameters: accounts can be locked and the target's logs will show it. The charter's intensity, rate and time are the bound, and the person who signs reads what each level means first.
+- **ARTEX's scope is delegated, not enforced.** Xenon creates the task with exactly the charter targets and audits coverage and egress afterwards, but it cannot network-enforce what a separate service does; an asset outside the charter is flagged, not prevented. ARTEX's own target gate stays human-only in its own UI.
+- **Public targets only in v1.** Private addresses and ranges are refused at charter, resolution and proxy level, so a lab on a private network cannot be engaged; the Docker-gated tests use a seam for that.
+- **A changed DNS answer pauses a run rather than widening it.** Names are re-resolved every 5 minutes and the proxy fails closed, so a fast change blocks traffic until the re-resolve instead of reaching a new address.
+- **The egress log is bounded and lossy about allowed traffic by design.** It keeps the last 500 decisions, refusals are never pushed out by allowances, and repeats collapse into one line with a count.
+- **A client key reads a sanitized engagement view.** The authorization holder and reference, and the runner's own output, stay with passkey holders on the web.
+- **Port discovery assumes a connect scan works through an HTTP proxy.** Where that does not hold up, the belt falls back to probing web ports with the HTTP tool; a target that answers neither way is simply not seen.

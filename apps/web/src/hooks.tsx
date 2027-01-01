@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { CaretDown } from "@phosphor-icons/react";
-import { request } from "./lib.ts";
+import type { View } from "../../../packages/shared/state.ts";
+import { request, type Sync } from "./lib.ts";
 import { Code } from "./parts.tsx";
 
 type Hook = {
@@ -13,16 +14,19 @@ const names: Record<string, string> = {
   "site.problem": "A site shows a new problem",
   "fix.state": "A fix reaches a new state",
   "ticket.approved": "A ticket is approved",
+  "engagement.started": "An engagement starts on a runner",
+  "engagement.finished": "An engagement ends",
 };
 const kinds = { slack: "Slack", discord: "Discord", webhook: "Webhook" } as const;
 /** Only shown on servers that send webhooks, to accounts with a passkey. */
-export function Hooks() {
+export function Hooks({ state, sync }: { state: View; sync: Sync }) {
   const [list, setList] = useState<{ events: string[]; hooks: Hook[] }>();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [signing, setSigning] = useState("");
   const load = useCallback(() => request("hooks").then((v) => setList(v as never), () => setList(undefined)), []);
-  useEffect(() => void load(), [load]);
+  // Asked again whenever the workspace changes: signing in with a passkey is one such change.
+  useEffect(() => void load(), [load, state]);
   if (!list) return null;
   const act = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -32,13 +36,14 @@ export function Hooks() {
     } catch (e) {
       setNote((e as Error).message);
     } finally {
-      await load();
+      // Adding, switching and removing write to the log, so the rest of the page catches up.
+      await Promise.all([load(), sync()]);
       setBusy(false);
     }
   };
   return (
     <section className="xe-connect-card" aria-labelledby="hooks-title">
-      <h2 id="hooks-title">Webhooks</h2>
+      <h2 id="hooks-title">Messages: Slack, Discord, webhooks</h2>
       <p>
         Xenon tells Slack, Discord or your own address when something
         happens. Messages only invite people to open Xenon: deciding still
@@ -81,7 +86,7 @@ export function Hooks() {
       )}
       {note && <p className="hint" role="status">{note}</p>}
       <form
-        className="stack"
+        className="engine-form"
         onSubmit={(e) => {
           e.preventDefault();
           const form = new FormData(e.currentTarget);
@@ -106,11 +111,11 @@ export function Hooks() {
             <CaretDown weight="bold" className="xe-select-caret" aria-hidden="true" />
           </span>
         </label>
-        <label>
+        <label className="wide-field">
           Webhook address
           <input name="url" type="url" required autoComplete="off" placeholder="https://hooks.slack.com/services/…" />
         </label>
-        <fieldset>
+        <fieldset className="wide-field">
           <legend>Send when</legend>
           {list.events.map((e) => (
             <label key={e} className="check">

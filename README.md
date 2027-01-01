@@ -41,12 +41,13 @@
 | 🛠️ | **Runner dan perbaikan** | Di komputer Anda: kode berjalan di sandbox Docker, Xenon sendiri yang menjalankan tes dan pemindai, lalu membuka pull request. |
 | 🌐 | **Pemeriksaan situs produksi** | Hanya `GET` ke situs yang terbukti milik Anda; mengikuti perbaikan sampai terlihat di produksi. |
 | 🏗️ | **Perubahan infrastruktur** | Terraform dari kode yang sudah di-merge, bawaannya Cloudflare, setelah persetujuan atas rencana persis. |
+| 🎯 | **Engagement** | Pengujian keamanan jarak jauh di komputer Anda: charter yang Anda tanda tangani dengan passkey, scope ditegakkan network, temuan kembali sebagai SARIF. |
 
-Empat baris terakhir adalah fitur opsional di balik `XENON_FEATURES`.
+Lima baris terakhir adalah fitur opsional di balik `XENON_FEATURES`.
 
 ## Status dan celah yang diketahui
 
-Keenam tahap pengembangan sudah di-merge ke `main`. Rincian lengkap ada di [docs/architecture/status.md](docs/architecture/status.md), dan pembagian tugas lanjutan di [docs/tasks](docs/tasks/README.md). Ringkasnya:
+Keenam tahap pengembangan sudah di-merge ke `main`. Tahap 7 (engagement) ada di cabang `feat/engagements`, belum di-merge, dengan flag yang mati secara bawaan. Rincian lengkap ada di [docs/architecture/status.md](docs/architecture/status.md), dan pembagian tugas lanjutan di [docs/tasks](docs/tasks/README.md). Ringkasnya:
 
 **Belum diverifikasi dengan layanan sungguhan:**
 - Model sungguhan dari dua penyedia (perlu kunci API, berbayar). Yang lolos adalah model tiruan lewat keempat adapter.
@@ -229,7 +230,7 @@ DOMAIN=xenon.contoh.id docker compose --profile https up -d --build
 | `RATE_LIMIT`, `RATE_PERIOD` | `30`, `60` | Batas POST per IP per periode (detik) |
 | `RUNNER_RATE_LIMIT` | `300` | Batas terpisah untuk `/api/runner/*`, karena runner menghubungi server setiap beberapa detik dari IP yang biasanya sama dengan peramban pemiliknya. Di Cloudflare: binding `RUNNER_LIMIT` |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | kosong | Satu kunci Gemini untuk seluruh server |
-| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`), `tickets` mengirim tiket yang disetujui ke pelacak lewat runner (perlu `jobs`) |
+| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`), `tickets` mengirim tiket yang disetujui ke pelacak lewat runner (perlu `jobs`), `integrations` menghubungkan pelacak dan sumber temuan langsung di web, dengan token disimpan tersegel di server (perlu `accounts` dan `XENON_SECRET`) |
 | `XENON_SECRET` | kosong | Mengenkripsi kunci pengguna di kuki, minimal 32 karakter. Tanpa ini `providers` tetap mati. Menggantinya membuat kunci tersimpan tidak bisa dibuka lagi |
 | `XENON_ORIGIN` | kosong, atau `https://DOMAIN` | Alamat persis situs, wajib untuk `accounts` dan semua fitur di atasnya. Bila kosong dan `DOMAIN` diisi, server memakai `https://DOMAIN`. Server memberi peringatan saat mulai bila `accounts` aktif tanpa alamat ini. Di komputer sendiri pakai `http://localhost:8787`, bukan `127.0.0.1` |
 
@@ -294,6 +295,14 @@ Kode keluar 3 berarti tidak ada checkpoint yang mencakup catatan itu: masih baru
 Gunakan data sintetis yang telah disamarkan. Lihat [contoh awal](fixtures/before.json) dan [lanjutan](fixtures/after.json). Dukungan SARIF 2.1.0 dibatasi hingga 8 runs, 200 hasil dan 1 MiB per permintaan JSON termasuk pembungkus. Laporan dari alat sungguhan (CodeQL, Semgrep, Trivy, ZAP, Nuclei; lihat [contoh](fixtures/samples/README.md)) dinormalkan dulu di web, CLI dan MCP, sehingga berkas yang lebih besar tetap bisa masuk: dipakai lokasi pertama (juga lewat `artifactLocation.index`), aturan dan pesan diambil dari definisi aturan bila hasilnya tidak menyebutnya, hasil tanpa lokasi masuk dengan tempat `(no location)`, dan bila lebih dari 200 hasil atau 8 runs, yang paling parah disimpan. Jumlah dan alasan yang dibuang tampil di web, CLI dan MCP. Run yang kehilangan hasil tidak dihitung sebagai bukti cakupan, jadi temuan yang terpotong tidak pernah tampak sudah diperbaiki. Laporan yang sudah sesuai menghasilkan temuan dan kunci yang sama seperti sebelumnya. Setiap hasil memerlukan aturan, pesan dan nama alat pada run. Kunci kelompok memadukan alat, aturan, lokasi dan primaryLocationLineHash bila tersedia. Alternatifnya memakai nomor baris dan pesan. Bandingkan laporan dengan cakupan yang sama. Perubahan jalur atau format dapat menghasilkan perbedaan semu.
 
 Satu ruang demo menyimpan satu laporan aktif dan satu pembanding. R2 menyimpan salinan terstruktur dengan penyamaran dasar. D1 menyimpan keadaan, keputusan, penolakan terakhir (maksimal 50) dan riwayat. Kuki merupakan akses pemilik ruang demo, tanpa pengelolaan identitas organisasi. Ruang milik akun tidak kedaluwarsa dan dihapus lewat **Connect**. Kedaluwarsa membatasi akses, data tersimpan hingga dibersihkan operator. Jangan gunakan data pelanggan. Batasi biaya model di akun penyedia sebelum membuka demo.
+
+### Scan dari link
+
+Di **Review**, kotak **Scan a repository**: tempel alamat repositori (`https://github.com/org/repo`, GitLab, atau host `https://` publik lain), pilih branch bila perlu, lalu **Scan**. Runner yang terakhir aktif mengambil satu commit (clone dangkal) ke salinannya sendiri, memindainya dengan Semgrep, Gitleaks, Trivy dan Checkov di sandbox dengan jaringan mati, lalu menyerahkan SARIF-nya. Scan pertama menggantikan data contoh sebagai laporan aktif; scan berikutnya menjadi follow-up, sehingga keputusan tetap ada. Pemindai yang gagal dilewati dan disebutkan. Perlu `XENON_FEATURES=accounts,jobs`, akun passkey, dan `xenon runner start` yang berjalan. Repositori private perlu `XENON_GIT_TOKEN` untuk host-nya di komputer runner. Runner hanya mau mengambil alamat `https://` di host publik, tidak pernah folder di komputernya sendiri, apa pun yang diminta server.
+
+### Pemindaian otomatis dari CI
+
+`.github/workflows/xenon-scan.yml` memindai repositori ini dengan Semgrep di setiap push ke `main` dan mengirim hasilnya ke Xenon sebagai follow-up, tanpa upload manual. Isi secret `XENON_KEY` (kunci klien dari **Connect** › **Create key**, sebaiknya di ruang kerja akun passkey karena ruang tamu kedaluwarsa) dan variabel `XENON_URL` di pengaturan repositori. Jalankan sekali dengan tangan (**Actions** › **Xenon scan** › **Run workflow**, mode `import`) supaya hasil pertama menjadi laporan aktif; setelah itu setiap push hanya menambah follow-up dan tidak menghapus keputusan. Tanpa `XENON_URL` workflow ini dilewati.
 
 ## CLI dan MCP
 
@@ -388,6 +397,10 @@ XENON_GITLAB_READ_TOKEN=… node apps/cli/main.ts pull gitlab https://gitlab.exa
 
 Artefak boleh berupa SARIF atau laporan keamanan GitLab (`gl-*-report.json`). Dari laporan GitLab hanya kolom yang dikenal yang dibaca; potongan kode berisi rahasia dari secret detection tidak pernah disentuh.
 
+### Integrasi di web
+
+Dengan `XENON_FEATURES=accounts,integrations` dan `XENON_SECRET`, bagian **Integrations** di **Connect** menghubungkan GitHub Issues, Jira Cloud dan Linear untuk tiket, serta GitHub dan GitLab untuk temuan, tanpa runner. Token disimpan tersegel di server, hanya dipakai untuk yang Anda mulai dari web, dan tidak pernah ditampilkan lagi; beri setiap token akses sesempit mungkin. Di **Tickets**, pilih pelacaknya lalu **Send to tracker**. Bila jawaban pelacak hilang di tengah jalan, tiket berstatus belum dikonfirmasi sampai Anda menekan **Check again**, sehingga tidak pernah dibuat dua kali. **Pull as follow-up** dan **Pull as new report** menarik temuan lalu mengimpornya seperti berkas biasa. Ini mengubah prinsip awal bahwa server tidak memegang akses ke pelacak; pelacak lewat runner di bawah tetap tersedia.
+
 ### Mengirim tiket ke pelacak
 
 Perlu `XENON_FEATURES=accounts,jobs,tickets`. Tulis pelacak di proyek dalam `projects.json`. Tokennya tetap di komputer runner, disebut lewat nama variabel lingkungan:
@@ -467,6 +480,24 @@ Untuk penyedia lain, ganti nilainya, bukan kodenya:
 State harus disimpan di backend jarak jauh yang host-nya ada di `hosts`, dan token baca perlu bisa membacanya. `"state": "runner"` menyimpan berkas state di komputer runner dan hanya untuk mencoba.
 
 **Batasnya:** kode Terraform yang sudah di-merge bisa membaca kedua token (ekspresi seperti `file()` berjalan di proses yang sama), jadi tinjau pull request infrastruktur seperti kode yang memegang kunci. Rencana memperlihatkan apa yang dilaporkan Terraform; provider bisa melakukan lebih dari itu. Siapa pun yang bisa memakai Docker di komputer runner dapat melihat token selama perintah berjalan. Hapus, rotasi rahasia, IAM dan DNS lewat jalur ini memakai gerbang yang sama (persetujuan passkey atas rencana persis), belum gerbang ketik-nama yang terpisah. Belum pernah dicoba terhadap akun Cloudflare sungguhan.
+
+### Engagement: pengujian keamanan jarak jauh
+
+Perlu `XENON_FEATURES=accounts,jobs,engagements` di server, dan runner yang sudah dipasangkan; `node apps/cli/main.ts runner belt` melaporkan Docker, image, model, dan apa yang kurang. Berbeda dari pemeriksaan situs — yang tetap hanya `GET` — engagement boleh aktif, tetapi hanya di dalam scope yang Anda tandatangani.
+
+Alurnya: buka halaman **Engage** di Connect → tulis charter → baca apa yang akan terjadi → ketik nama engagement dan tanda tangani dengan passkey. Setelah itu tidak ada yang menunggu persetujuan lagi; runner yang dipasangkan menjalankannya di dalam network yang menegakkan charter itu.
+
+- **Charter** (`packages/runner/charter.ts`) adalah JSON kanonik yang dibaca, diketik namanya, dan ditandatangani: hingga 20 target (host persis, `*.domain`, atau CIDR IPv4 /24–/32 yang seluruhnya publik), intensitas `passive`/`standard`/`intrusive`, maksimal 50 koneksi baru per detik, maksimal 240 menit, path yang dikecualikan, catatan otorisasi (`owned` — dibuktikan ulang di awal dengan bukti DNS/berkas yang sama seperti pemeriksaan situs — atau `authorized` dengan holder, reference dan valid-until), engine `xenon` atau `artex`, dan laporan `import` (menggantikan laporan workspace) atau `manual` (menunggu seseorang mengimpor).
+- **Scope ditegakkan network, bukan prompt.** Proxy egress runner tumbuh dari "443 ke host terdaftar" menjadi persis host, port dan laju dari charter; setiap alat, browser dan server MCP harus lewat situ, dan alat yang tidak bisa tidak dikirim. Alamat di-resolve di host runner, jawaban non-publik ditolak, di-resolve ulang setiap 5 menit; gagal tertutup. Target privat ditolak di v1.
+- **Tool belt** (`packages/runner/belt.ts`): `port_scan`, `http_probe`, `crawl`, `vuln_scan`, `fuzz`, `xss_check`, `sqli_check` — argumen bertipe, pembungkus yang membangun argv, intensitas minimum per alat. Tidak ada yang membanjiri, menurunkan ketersediaan atau mengubah tampilan, di intensitas mana pun, dan model tidak bisa menambahkannya; `sqli_check` hanya deteksi.
+- **Agen pentest** (`packages/agent/engage.ts`) hanya boleh melaporkan temuan bila targetnya ada di charter dan kutipannya muncul persis di keluaran alat yang ditangkap untuk target itu; setelah selesai Xenon memutar ulang panggilan persis setiap temuan satu kali, dan yang tidak terbukti lagi ditandai `needs_validation`.
+- **Browser dan REA** lewat server MCP dalam kontainer (`packages/runner/mcp.ts`, `packages/runner/servers.ts`): Chrome DevTools masuk network engagement di belakang proxy yang sama; `node apps/cli/main.ts runner rea <path>` menganalisis satu artefak lokal dengan Ghidra di sandbox read-only, tanpa model.
+- **ARTEX** sebagai engine terpisah lewat REST API-nya sendiri (`XENON_ARTEX_URL` dan `XENON_ARTEX_TOKEN` di mesin runner): task dibuat dengan persis target charter, dan scope diaudit setelah fakta lewat coverage dan egress — aset di luar charter ditandai di laporan dan ledger, tidak dicegah.
+- **Bukti** tetap di runner di `~/.xenon/engagements/<job>/` (0600); yang berpindah hanya kutipan, jumlah dan hash. Temuan kembali sebagai SARIF 2.1.0 lewat impor yang sudah ada, jadi triase, tiket dan webhook bekerja seperti biasa. Lease diperbarui setiap 15 detik; **Stop** mematikan kontainer alat dalam satu renewal, dan runner yang di-SIGKILL meninggalkan step `unknown` yang diselesaikan recovery sekali.
+- **Membaca kembali:** halaman Engage (passkey saja) dan alat MCP read-only `list_engagements` / `get_engagement`. Kunci klien hanya mendapat tampilan yang disanitasi lewat `GET /api/engagements` — tanpa holder/referensi otorisasi dan tanpa keluaran runner — dan tidak pernah bisa memulai atau menyetujui.
+- **Audit kode dengan tangan:** `node apps/cli/main.ts runner audit <proyek> [--import|--follow-up]` menjalankan skill security-audit yang di-pin dengan loop agen Xenon sebagai reviewer (butuh `"shareCode": true`), menyimpan SARIF di `~/.xenon/audits`, dan menyerahkannya ke workspace lewat step `audited` khusus runner.
+
+**Batasnya:** intensitas `intrusive` adalah eksploitasi otonom — akun bisa terkunci dan log target akan menampakkannya; scope ARTEX didelegasikan, bukan ditegakkan Xenon; hanya target publik di v1; log egress dibatasi 500 baris dan sengaja kehilangan catatan lalu-lintas yang diizinkan. Belum pernah dijalankan terhadap situs sungguhan.
 
 **Yang diberikan sandbox:** setiap perintah berjalan di kontainer sekali pakai tanpa root, tanpa jaringan, tanpa kredensial, tanpa folder komputer Anda dan tanpa soket Docker, dengan batas CPU, memori, proses, disk dan waktu. Saat `install`, hanya registri yang terdaftar yang bisa dihubungi, dan hanya berkas paket (`manifests`) yang ada di sana. Tes selalu berjalan di sandbox baru. Pemindai memakai sandbox baru, dan jaringannya mati saat kode ada di dalamnya; npm audit hanya menerima dua berkas paket.
 

@@ -109,10 +109,10 @@ export default function CollimatorStage({ busy = false }: { busy?: boolean }) {
       if (contextLost || document.hidden) return;
       const targetScroll = readScroll();
       const delta = targetScroll - currentScroll;
-      currentScroll += delta * 0.09;
+      currentScroll += delta * 0.055;
       currentVelocity +=
-        (Math.max(-1, Math.min(1, delta * 9.0)) - currentVelocity) * 0.14;
-      currentPointer.lerp(targetPointer, 0.06);
+        (Math.max(-1, Math.min(1, delta * 6.5)) - currentVelocity) * 0.1;
+      currentPointer.lerp(targetPointer, 0.055);
       currentBusy += ((busyRef.current ? 1 : 0) - currentBusy) * 0.08;
 
       uniforms.uTime.value = (now - startTime) * 0.001;

@@ -19,5 +19,18 @@ export function words(e: Event, code: (s: string) => string): string {
       return "The fix for " + code(e.finding) + " is now " + code(e.state) + ".";
     case "ticket.approved":
       return "Ticket " + code(e.ticket) + " was approved (" + (level[e.level] ?? e.level) + ").";
+    case "engagement.started":
+      return "The engagement " + code(e.name) + " started on a runner. From here it runs on its own, inside what was signed.";
+    case "engagement.finished": {
+      const counts = Object.entries(e.levels).filter(([, n]) => n).map(([l, n]) => n + " " + (level[l] ?? l));
+      return (
+        "The engagement " +
+        code(e.name) +
+        (e.state === "done" ? " ended" : e.state === "stopped" ? " was stopped" : " failed") +
+        ": " +
+        (counts.join(", ") || "no findings") +
+        "."
+      );
+    }
   }
 }

@@ -27,6 +27,16 @@ async function derive(secret: string, info: string, use: "seal" | "sign") {
     use === "seal" ? ["encrypt", "decrypt"] : ["sign"],
   );
 }
+/** Seal a secret for one purpose, bound to the workspace and the item, so it opens nowhere else. */
+export async function seal(secret: string, purpose: string, space: string, id: string, value: string) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: bound(space, id) }, await derive(secret, "xenon " + purpose + " v1", "seal"), text.encode(value));
+  return base64(iv) + "." + base64(new Uint8Array(data));
+}
+export async function unseal(secret: string, purpose: string, space: string, id: string, sealed: string) {
+  const [iv, data] = sealed.split(".").map(bytes);
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: bound(space, id) }, await derive(secret, "xenon " + purpose + " v1", "seal"), data));
+}
 /** Bound to the workspace and the hook, so a sealed URL opens nowhere else. */
 const bound = (space: string, hook: string) => text.encode(JSON.stringify([space, hook]));
 export async function sealUrl(secret: string, space: string, hook: string, url: string) {

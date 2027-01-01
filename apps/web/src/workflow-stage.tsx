@@ -19,25 +19,25 @@ const STEPS = [
   {
     id: "dedupe",
     title: "Drop your scan",
-    summary: "24 noisy scanner alerts merge into 6 clear hotspots.",
+    summary: "One click merges 24 noisy alerts into 6 clean issues.",
     verb: "Click Import",
   },
   {
     id: "mask",
     title: "AI ranks blindly",
-    summary: "Real file paths stay hidden behind aliases while AI ranks risk.",
+    summary: "Real file names stay hidden behind aliases while AI ranks risk.",
     verb: "Click Analyze",
   },
   {
     id: "gate",
     title: "You click Approve",
-    summary: "CLI and MCP bots get blocked; only your click opens a ticket.",
+    summary: "Bots hit a red lock; only your click opens ticket TK-1.",
     verb: "Click Approve",
   },
   {
     id: "seal",
     title: "Confirm & seal",
-    summary: "Re-scan proves the fix checked the rule, then locks the hash seal.",
+    summary: "A follow-up scan checks the fix, then locks a tamper-proof seal.",
     verb: "Click Confirm",
   },
 ] as const;
@@ -186,10 +186,10 @@ export function WorkflowStage({
       <div className="story">
         <div className="story-head">
           <div className="story-head-copy">
-            <h2>The agent proposes. A person decides.</h2>
+            <h2>Watch one bug go from noisy scan to sealed fix.</h2>
             <p className="story-sub">
-              Scroll or click a step to watch the cursor walk through one live
-              bug.
+              Scroll slowly to guide the cursor through Xenon, or click any
+              step.
             </p>
           </div>
           <div className="story-head-tools">
@@ -308,6 +308,18 @@ export function WorkflowStage({
                 <UploadSimple weight="bold" aria-hidden="true" />
                 <span>Import SARIF</span>
               </button>
+            </div>
+
+            {/* Visual 4-Segment Scroll Progress Rail */}
+            <div
+              className="xe-win-progress"
+              data-step={String(activeStep)}
+              aria-hidden="true"
+            >
+              <span />
+              <span />
+              <span />
+              <span />
             </div>
 
             {/* Visual-First Interactive Mini App Viewport */}

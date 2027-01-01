@@ -96,7 +96,8 @@ export function LedgerPage({
         </button>
       </div>
 
-      <section className="receipt" aria-labelledby="outside-title">
+      <div className="xe-ledger-bento">
+        <section className="receipt" aria-labelledby="outside-title">
         <h2 id="outside-title">Check it outside this server</h2>
         <p>
           {checkpoint ? (
@@ -170,6 +171,7 @@ export function LedgerPage({
                 : "No entry has this hash. The receipt is from another workspace, or the log was rewritten.")}
         </p>
       </section>
+      </div>
 
       <section className="xe-section" aria-labelledby="entries-title">
         <h2 id="entries-title">Entries</h2>

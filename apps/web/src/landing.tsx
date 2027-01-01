@@ -1,5 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, UploadSimple } from "@phosphor-icons/react";
+import {
+  ArrowRight,
+  CheckCircle,
+  EyeSlash,
+  LockKey,
+  UploadSimple,
+} from "@phosphor-icons/react";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
 import { session } from "../../../packages/agent/tools.ts";
@@ -62,8 +68,8 @@ export function Landing({
 
           <nav aria-label="Page">
             <a href="#process">Workflow</a>
-            <a href="#capabilities">Capabilities</a>
             <a href="#privacy">Privacy</a>
+            <a href="#capabilities">Capabilities</a>
             <a href="#verify">Verify</a>
             <a href="#limits">Limits</a>
           </nav>
@@ -94,9 +100,9 @@ export function Landing({
             </h1>
 
             <p className="xe-hero-lead">
-              Xenon condenses noisy SARIF scans without exposing your file paths
-              to AI, leaves every ticket to a human engineer, and seals every
-              step in a verifiable cryptographic log.
+              Security scanners flood teams with duplicate warnings. Xenon
+              merges the noise, hides your file names before AI ranks risk, and
+              lets only a real person approve tickets.
             </p>
 
             <div className="xe-hero-ctas">
@@ -127,21 +133,114 @@ export function Landing({
           </div>
         </section>
 
-        {/* Section 2: 3-Line Staggered Scroll-Blooming Editorial Statement */}
-        <section className="xe-manifesto" data-reveal="pending">
-          <p className="xe-manifesto-text">
-            <span className="xe-m-line m-1">Scattered scanner noise enters.</span>
-            <span className="xe-m-line m-2 xe-ice-gradient">
-              Verified release proof comes out.
-            </span>
-            <span className="xe-m-line m-3">Humans keep the release key.</span>
-          </p>
+        {/* Section 2: Beginner-Friendly 3-Stage Visual Primer */}
+        <section
+          id="primer"
+          className="xe-visual-primer xe-scroll-reveal"
+          data-reveal="pending"
+        >
+          <div className="xe-primer-head">
+            <h2>How Xenon works in plain sight.</h2>
+            <p>
+              Three simple stages from noisy scanner output to a verified
+              release.
+            </p>
+          </div>
+
+          <div className="xe-primer-grid">
+            <article className="xe-primer-card">
+              <div className="xe-primer-visual xe-pdiag-noise" aria-hidden="true">
+                <div className="xe-noise-stack">
+                  <span className="xe-nchip back">Semgrep: payment.ts:81</span>
+                  <span className="xe-nchip mid">CodeQL: payment.ts:81</span>
+                  <span className="xe-nchip front">
+                    <i className="crit" />
+                    <span>Customer data in logs</span>
+                    <b>8x</b>
+                  </span>
+                </div>
+                <div className="xe-noise-out">
+                  <span>24 raw alerts</span>
+                  <ArrowRight weight="bold" />
+                  <strong>{state.findings.length} clean issues</strong>
+                </div>
+              </div>
+              <div className="xe-primer-copy">
+                <h3>Scanners repeat the same bug</h3>
+                <p>
+                  Multiple tools can fire 24 noisy alerts for just 6 real
+                  problems. Xenon merges duplicates automatically.
+                </p>
+              </div>
+            </article>
+
+            <article className="xe-primer-card">
+              <div
+                className="xe-primer-visual xe-pdiag-blindfold"
+                aria-hidden="true"
+              >
+                <div className="xe-bf-row">
+                  <span className="xe-bf-box real">
+                    <EyeSlash weight="bold" />
+                    <s>checkout/payment.ts</s>
+                  </span>
+                  <span className="xe-bf-beam" />
+                  <span className="xe-bf-box alias">
+                    <code>file-01.ts</code>
+                  </span>
+                </div>
+                <div className="xe-bf-foot">
+                  <span>Your server keeps real paths</span>
+                  <strong>AI sees alias only</strong>
+                </div>
+              </div>
+              <div className="xe-primer-copy">
+                <h3>AI ranks risk without seeing paths</h3>
+                <p>
+                  Real file names and secret patterns never leave your server.
+                  AI receives safe aliases to rank what matters most.
+                </p>
+              </div>
+            </article>
+
+            <article className="xe-primer-card">
+              <div className="xe-primer-visual xe-pdiag-human" aria-hidden="true">
+                <div className="xe-hum-row">
+                  <span className="xe-hum-btn">
+                    <CheckCircle weight="fill" />
+                    <span>Approve</span>
+                  </span>
+                  <span className="xe-hum-bot">
+                    <LockKey weight="fill" />
+                    <span>Bot: 403</span>
+                  </span>
+                </div>
+                <div className="xe-hum-seal">
+                  <Seal hash={head?.hash ?? DEMO_SEALS[0]} />
+                  <div>
+                    <strong>Ticket TK-1 sealed</strong>
+                    <code>{(head?.hash ?? DEMO_SEALS[0]).slice(0, 12)}..</code>
+                  </div>
+                </div>
+              </div>
+              <div className="xe-primer-copy">
+                <h3>You approve, Xenon seals the proof</h3>
+                <p>
+                  AI only drafts a fix plan. Your click opens the ticket and
+                  locks a receipt anyone can verify offline.
+                </p>
+              </div>
+            </article>
+          </div>
         </section>
 
         {/* Section 3: Interactive Step-by-Step Animated Workflow Timeline */}
         <WorkflowStage state={state} headHash={head?.hash ?? undefined} />
 
-        {/* Section 4: Web / CLI / MCP Parity + Capabilities Bento */}
+        {/* Section 4: Dual-Lens Smoked-Glass Path-Masking Enclave (#privacy) */}
+        {finding && <Privacy state={state} finding={finding} />}
+
+        {/* Section 5: Web / CLI / MCP Parity + Capabilities Bento */}
         <section
           id="capabilities"
           className="xe-bento-section xe-scroll-reveal"
@@ -271,9 +370,6 @@ export function Landing({
             </article>
           </div>
         </section>
-
-        {/* Section 5: Dual-Lens Smoked-Glass Path-Masking Enclave (#privacy) */}
-        {finding && <Privacy state={state} finding={finding} />}
 
         {/* Section 6: Interactive Cryptographic Hash-Chain Bench (#verify) */}
         <Tamper />

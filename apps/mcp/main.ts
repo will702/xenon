@@ -196,6 +196,68 @@ server.registerTool(
   },
   async ({ host }) => result(await client().post("check-site", { host })),
 );
+// Engagements: read only. Starting one and signing its charter stay on the web, with a passkey;
+// no client key and no agent ever starts or approves one.
+type EngagementRow = {
+  id: string;
+  name: string | null;
+  status: string;
+  created: number;
+  deadline: number;
+  runner: string | null;
+  hash: string;
+  step: string;
+  charter: {
+    targets: unknown[];
+    intensity: string;
+    rps: number;
+    minutes: number;
+    excludedPaths: string[];
+    engine: string;
+    report: string;
+    authorization: string;
+  } | null;
+  progress: { at: number; phase: string; done: number; note?: string } | null;
+  result: { state: string; levels: Record<string, number>; outside: string[]; stopped: string | null } | null;
+};
+const engagements = async () => ((await client().get("engagements")) as { engagements: EngagementRow[] }).engagements;
+server.registerTool(
+  "list_engagements",
+  {
+    description:
+      "List the security engagements of this workspace and how each one is going or ended. Read only: an engagement is created and signed on the web, with a passkey.",
+    annotations: readOnly,
+  },
+  async () =>
+    result(
+      (await engagements()).map((x) => ({
+        id: x.id,
+        name: x.name,
+        status: x.status,
+        created: new Date(x.created).toISOString(),
+        runner: x.runner,
+        phase: x.progress?.phase ?? null,
+        done: x.progress?.done ?? null,
+        findings: x.result?.levels ?? null,
+        outside: x.result?.outside.length ?? null,
+        stopped: x.result?.stopped ?? null,
+      })),
+    ),
+);
+server.registerTool(
+  "get_engagement",
+  {
+    description:
+      "One engagement in full: the charter that was signed, its progress and how it ended. " + untrusted,
+    inputSchema: { id: z.string().min(1).max(60) },
+    annotations: readOnly,
+  },
+  async ({ id }) => {
+    const found = (await engagements()).find((x) => x.id === id);
+    if (!found) throw Error("That engagement is not in this workspace.");
+    return result({ ...found, created: new Date(found.created).toISOString(), deadline: new Date(found.deadline).toISOString(), note: untrusted });
+  },
+);
 server.registerTool(
   "import_report",
   {

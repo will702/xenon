@@ -4,7 +4,17 @@ import { createRoot } from "react-dom/client";
 import "@fontsource-variable/rethink-sans";
 import "@fontsource-variable/rethink-sans/wght-italic.css";
 import "@fontsource-variable/manrope";
-import { CaretDown } from "@phosphor-icons/react";
+import {
+  ArrowsLeftRight,
+  CaretDown,
+  ChatCircle,
+  FolderSimple,
+  PlugsConnected,
+  ShieldCheck,
+  SquaresFour,
+  Ticket,
+  UploadSimple,
+} from "@phosphor-icons/react";
 import type { View } from "../../packages/shared/state.ts";
 import type { Finding } from "../../packages/reports/index.ts";
 import {
@@ -34,6 +44,14 @@ const NAV_LABELS: Record<Page, string> = {
   ledger: "Ledger",
   connect: "Connect",
 };
+
+function NavIcon({ page }: { page: Page }) {
+  if (page === "review") return <SquaresFour weight="bold" aria-hidden="true" />;
+  if (page === "tickets") return <Ticket weight="bold" aria-hidden="true" />;
+  if (page === "compare") return <ArrowsLeftRight weight="bold" aria-hidden="true" />;
+  if (page === "ledger") return <ShieldCheck weight="bold" aria-hidden="true" />;
+  return <PlugsConnected weight="bold" aria-hidden="true" />;
+}
 
 function App() {
   const [state, setState] = useState<View>();
@@ -160,6 +178,7 @@ function App() {
   const inspect = (finding: Finding) => setOpen({ finding });
   const pending = (state.run?.drafts.length ?? 0) - state.decisions.length;
   const openTickets = state.tickets.filter((t) => !t.done).length;
+  const errorCount = state.findings.filter((f) => f.level === "error").length;
   const counts: Partial<Record<Page, number>> = {
     review: pending,
     tickets: openTickets,
@@ -183,15 +202,53 @@ function App() {
           Skip to content
         </a>
 
-        <div className="xe-header-wrap">
-          <header className="bar">
-            <div className="bar-brand">
-              <a href="#product" aria-label="Xenon home">
-                <Wordmark />
-              </a>
-              <span className="xe-bar-sep" aria-hidden="true">
-                /
+        {/* Left App Sidebar Rail (Single <nav aria-label="Workspace"> for Playwright parity) */}
+        <div className="xe-sidebar">
+          <div className="xe-sidebar-top">
+            <a href="#product" className="xe-sidebar-brand" aria-label="Xenon home">
+              <Wordmark />
+            </a>
+          </div>
+
+          <nav aria-label="Workspace" className="xe-sidebar-nav">
+            {pages.map((p) => {
+              const active = p === page;
+              return (
+                <a
+                  key={p}
+                  href={"#console/" + p}
+                  aria-current={active ? "page" : undefined}
+                >
+                  <NavIcon page={p} />
+                  <span>{NAV_LABELS[p]}</span>
+                  {!!counts[p] && <span className="count">{counts[p]}</span>}
+                </a>
+              );
+            })}
+          </nav>
+
+          <div className="xe-sidebar-foot">
+            <div className="xe-side-card">
+              <span className="xe-side-label">Analysis engine</span>
+              <strong className="xe-side-val">
+                {state.ai
+                  ? (state.engine.name ?? "Model connected")
+                  : "Local rules"}
+              </strong>
+              <span className="xe-side-meta">
+                {state.history.length} sealed events
               </span>
+            </div>
+            <a href="#product" className="xe-side-home">
+              Product tour
+            </a>
+          </div>
+        </div>
+
+        {/* Right Workspace Shell: Top Utility Bar + Bento Canvas */}
+        <div className="xe-workspace-body">
+          <header className="bar xe-topbar">
+            <div className="xe-topbar-left">
               <button
                 type="button"
                 className="xe-project-crumb"
@@ -201,27 +258,22 @@ function App() {
                 title="Switch SARIF report or reload PasarKita sample"
                 onClick={() => setOpen({ upload: "import" })}
               >
+                <FolderSimple weight="bold" aria-hidden="true" />
                 <span className="xe-crumb-name">{state.project}</span>
                 {state.demo && <span className="xe-crumb-tag">sample</span>}
                 <CaretDown weight="bold" aria-hidden="true" />
               </button>
-            </div>
 
-            <nav aria-label="Workspace">
-              {pages.map((p) => {
-                const active = p === page;
-                return (
-                  <a
-                    key={p}
-                    href={"#console/" + p}
-                    aria-current={active ? "page" : undefined}
-                  >
-                    <span>{NAV_LABELS[p]}</span>
-                    {!!counts[p] && <span className="count">{counts[p]}</span>}
-                  </a>
-                );
-              })}
-            </nav>
+              <span
+                className={
+                  "xe-posture-pill " + (errorCount > 0 ? "hold" : "clear")
+                }
+              >
+                {errorCount > 0
+                  ? `${errorCount} critical blocker`
+                  : "Release clear"}
+              </span>
+            </div>
 
             <div className="bar-actions">
               <button
@@ -230,6 +282,7 @@ function App() {
                 aria-expanded={chat}
                 onClick={() => setChat(!chat)}
               >
+                <ChatCircle weight="bold" aria-hidden="true" />
                 <span>
                   Ask<span className="wide"> the agent</span>
                 </span>
@@ -239,54 +292,55 @@ function App() {
                 className="button primary xe-bar-btn"
                 onClick={() => setOpen({ upload: "import" })}
               >
+                <UploadSimple weight="bold" aria-hidden="true" />
                 <span>
                   Import<span className="wide"> report</span>
                 </span>
               </button>
             </div>
           </header>
-        </div>
 
-        <main id="main" tabIndex={-1} key={page}>
-          {error && !open && (
-            <div className="alert" role="alert">
-              <p>{error}</p>
-              <button
-                type="button"
-                className="text-button"
-                onClick={() => sync()}
-              >
-                Reload workspace
-              </button>
-            </div>
-          )}
-          {page === "review" && (
-            <Review
-              state={state}
-              busy={busy}
-              sync={sync}
-              onOpen={inspect}
-            />
-          )}
-          {page === "tickets" && (
-            <Tickets state={state} busy={busy} sync={sync} onOpen={inspect} />
-          )}
-          {page === "compare" && (
-            <Compare
-              state={state}
-              busy={busy}
-              sync={sync}
-              onOpen={inspect}
-              onUpload={() => setOpen({ upload: "compare" })}
-            />
-          )}
-          {page === "ledger" && (
-            <LedgerPage ledger={ledger} project={state.project} />
-          )}
-          {page === "connect" && (
-            <Connect state={state} secret={secret} busy={busy} sync={sync} />
-          )}
-        </main>
+          <main id="main" tabIndex={-1} key={page}>
+            {error && !open && (
+              <div className="alert" role="alert">
+                <p>{error}</p>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => sync()}
+                >
+                  Reload workspace
+                </button>
+              </div>
+            )}
+            {page === "review" && (
+              <Review
+                state={state}
+                busy={busy}
+                sync={sync}
+                onOpen={inspect}
+              />
+            )}
+            {page === "tickets" && (
+              <Tickets state={state} busy={busy} sync={sync} onOpen={inspect} />
+            )}
+            {page === "compare" && (
+              <Compare
+                state={state}
+                busy={busy}
+                sync={sync}
+                onOpen={inspect}
+                onUpload={() => setOpen({ upload: "compare" })}
+              />
+            )}
+            {page === "ledger" && (
+              <LedgerPage ledger={ledger} project={state.project} />
+            )}
+            {page === "connect" && (
+              <Connect state={state} secret={secret} busy={busy} sync={sync} />
+            )}
+          </main>
+        </div>
 
         {chat && (
           <Chat

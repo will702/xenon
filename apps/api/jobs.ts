@@ -5,6 +5,8 @@ import { z } from "zod";
 import { gate } from "../../packages/policy/index.ts";
 import { cancel, create, prepare, sweep } from "../../packages/jobs/index.ts";
 import { probe } from "../../packages/runner/probe.ts";
+import { repoUrl } from "../../packages/runner/repo-url.ts";
+import { charter, charterText } from "../../packages/runner/charter.ts";
 /** The commit an approval names when there is none. */
 const none = "0".repeat(40);
 import {
@@ -72,6 +74,26 @@ export const trackerHost = (kind: string, url: string) => {
 };
 export const infraOn = (env: Env) =>
   jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "infra");
+/** Active security testing through a runner. It needs jobs, and so a passkey account. */
+export const engagementsOn = (env: Env) =>
+  jobsOn(env) && (env.XENON_FEATURES ?? "").split(",").some((v) => v.trim() === "engagements");
+/** What the runner tells while an engagement runs. It proves nothing, so it lives outside the ledger. */
+type Progress = { at: number; phase: string; done: number; note?: string };
+/** An engagement as the web lists it. Its status is its job's. */
+type Engagement = {
+  id: string;
+  status: string;
+  created: number;
+  deadline: number;
+  runner: string | null;
+  /** Of the charter: what a person signs. */
+  hash: string;
+  plan: string;
+  step: string;
+  output: string | null;
+  /** How it ended, as JSON: findings by level, what was reached outside the charter. */
+  result: string | null;
+};
 /**
  * Start a check of a site on the runner that knows it, or give back the one already open.
  * `gap`: how long after the last check another may start (for client keys).
@@ -117,6 +139,22 @@ jobs.all("/:step?", async (c) => {
   demand(session, step === "approve-options" ? "approve" : step);
   const { user } = session!;
   // Asked every two seconds during a check, so it only reads: no sweep, which writes.
+  if (c.req.method === "GET" && step === "engagement-progress") {
+    if (!engagementsOn(c.env)) throw refuse("This server runs no engagements.");
+    const { results } = await db
+      .prepare(
+        "SELECT j.id,j.status,e.progress FROM jobs j LEFT JOIN engagements e ON e.job=j.id WHERE j.space=? AND j.kind='engagement' AND j.status IN ('queued','running','unknown') ORDER BY j.created DESC LIMIT 20",
+      )
+      .bind(row.id)
+      .all<{ id: string; status: string; progress: string | null }>();
+    return c.json({
+      engagements: results.map(({ progress, ...j }) => {
+        const p = progress ? (JSON.parse(progress) as Progress) : undefined;
+        // A runner that was killed leaves its last words behind; after a minute they are old.
+        return { ...j, progress: p && now - p.at < stale ? p : null };
+      }),
+    });
+  }
   if (c.req.method === "GET" && step === "site-progress") {
     if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
     const { results } = await db
@@ -132,6 +170,29 @@ jobs.all("/:step?", async (c) => {
     });
   }
   await sweep(db, row.id, now);
+  if (c.req.method === "GET" && step === "engagements") {
+    if (!engagementsOn(c.env)) throw refuse("This server runs no engagements.");
+    const { results } = await db
+      .prepare(
+        `SELECT j.id,j.status,j.created,j.deadline,j.runner,s.hash,s.plan,s.status step,s.output,e.result,e.report
+         FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0 LEFT JOIN engagements e ON e.job=j.id
+         WHERE j.space=? AND j.kind='engagement' ORDER BY j.created DESC LIMIT 50`,
+      )
+      .bind(row.id)
+      .all<Engagement & { report: string | null }>();
+    const runners = await db.prepare("SELECT id,name,created,seen,belt FROM runners WHERE space=? ORDER BY created").bind(row.id).all<{ id: string; name: string; created: number; seen: number | null; belt: string | null }>();
+    return c.json({
+      version: row.version,
+      engagements: await Promise.all(
+        results.map(async ({ report, ...e }) => ({
+          ...e,
+          // A report that waits for a person comes back here, to be imported by hand.
+          report: e.result && report ? JSON.parse((await (await c.env.REPORTS.get(report))?.text()) ?? "null") : null,
+        })),
+      ),
+      runners: runners.results.map(({ belt, ...r }) => ({ ...r, tools: belt ? (JSON.parse(belt) as string[]).length : 0 })),
+    });
+  }
   if (c.req.method === "GET" && step === "jobs") {
     const list = await db
       .prepare("SELECT id,kind,repository,domain,environment,status,created,deadline FROM jobs WHERE space=? ORDER BY created DESC LIMIT 50")
@@ -168,6 +229,7 @@ jobs.all("/:step?", async (c) => {
     return c.json({
       version: row.version,
       infra: infraOn(c.env),
+      engagements: engagementsOn(c.env),
       ...(tickets ? { exports } : {}),
       ...(sites ? { sites: sites.results.map((s) => ({ ...s, results: s.results ? JSON.parse(s.results) : [] })) } : {}),
       fixes: fixes.results.map((f) => ({ ...f, states: proofs.results.filter((p) => p.fix === f.id) })),
@@ -268,6 +330,39 @@ jobs.all("/:step?", async (c) => {
     const { host } = z.object({ host: z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name.") }).parse(body);
     return c.json(await startCheck(db, row.id, host, now));
   }
+  if (step === "scan-repo") {
+    const input = z
+      .object({
+        url: z.string().max(400),
+        ref: z.string().trim().regex(/^[\w][\w./-]{0,200}$/, "That branch name is not valid.").optional(),
+        mode: z.enum(["auto", "import", "follow-up"]).default("auto"),
+        scanners: z.array(z.enum(["semgrep", "gitleaks", "trivy", "checkov", "osv-scanner"])).min(1).max(5).optional(),
+      })
+      .parse(body);
+    let url: string;
+    try {
+      url = repoUrl(input.url);
+    } catch (e) {
+      throw refuse((e as Error).message);
+    }
+    // The runner that asked for work most recently: it is the one most likely to be running.
+    const runner = await db
+      .prepare("SELECT id,name,seen FROM runners WHERE space=? ORDER BY seen DESC LIMIT 1")
+      .bind(row.id)
+      .first<{ id: string; name: string; seen: number | null }>();
+    if (!runner) throw refuse("Scanning needs a runner. Pair one under Connect and run xenon runner start.", 409);
+    const plan = JSON.stringify({ url, ...(input.ref ? { ref: input.ref } : {}), mode: input.mode, ...(input.scanners ? { scanners: input.scanners } : {}) });
+    const job = await create(db, row.id, {
+      kind: "scan-repo", repository: url, domain: "", environment: "",
+      steps: [{ action: "scan-repo", plan }], ms: 2 * 3600000, runner: runner.id, alone: true,
+    }, now);
+    const open = job ?? (await db
+      .prepare("SELECT j.id FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0 WHERE j.space=? AND j.kind='scan-repo' AND j.status IN ('queued','running','unknown') AND s.plan=?")
+      .bind(row.id, plan)
+      .first<{ id: string }>())?.id;
+    if (!open) throw refuse("The scan could not be started. Try again.", 409);
+    return c.json({ job: open, again: !job, runner: { name: runner.name, online: now - (runner.seen ?? 0) < quiet } });
+  }
   if (step === "set-probe") {
     if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
     const input = z
@@ -290,6 +385,36 @@ jobs.all("/:step?", async (c) => {
     // A probe has no commit; the approval still names one, so both are zeros.
     await prepare(db, { job, n: 0, space: row.id }, { plan, base: none, target: none });
     return c.json({ job, plan });
+  }
+  if (step === "engage") {
+    if (!engagementsOn(c.env)) throw refuse("This server runs no engagements.");
+    const input = z.strictObject({ charter, runner: z.string().min(1).max(100) }).parse(body);
+    const c0 = input.charter;
+    if (c0.authorization.basis === "authorized" && c0.authorization.until < new Date(now).toISOString().slice(0, 10))
+      throw refuse("That authorization has run out. Name one that is still valid.");
+    const able = await db.prepare("SELECT belt FROM runners WHERE id=? AND space=?").bind(input.runner, row.id).first<{ belt: string | null }>();
+    if (!able) throw refuse("That runner does not exist.");
+    if (!able.belt || !(JSON.parse(able.belt) as string[]).length)
+      throw refuse("That runner has no tools to test with. See `xenon runner belt` on its machine.", 409);
+    const plan = charterText(c0);
+    // A day, so that there is time to sign it. How long it may run is in the charter, and the runner keeps it.
+    const job = await create(db, row.id, {
+      kind: "engagement", repository: "", domain: c0.name, environment: "",
+      steps: [{ action: "run-engagement", plan }], ms: 86400000, runner: input.runner, alone: true,
+    }, now);
+    if (job) {
+      await prepare(db, { job, n: 0, space: row.id }, { plan, base: none, target: none });
+      return c.json({ job, plan, again: false });
+    }
+    // One charter waits at a time. Asking for it again gives that one back.
+    const again = await db
+      .prepare(
+        "SELECT j.id FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0 WHERE j.space=? AND j.kind='engagement' AND j.status IN ('queued','running','unknown') AND s.plan=?",
+      )
+      .bind(row.id, plan)
+      .first<{ id: string }>();
+    if (!again) throw refuse("This engagement could not be started. This workspace may have too many open jobs.", 409);
+    return c.json({ job: again.id, plan, again: true });
   }
   if (step === "send-ticket") {
     if (!ticketsOn(c.env)) throw refuse("This server sends no tickets.");
@@ -386,22 +511,26 @@ jobs.all("/:step?", async (c) => {
     const { known, count } = await check(c, here, response, await approvalChallenge(asked.text));
     if (known.user !== user) throw refuse("That passkey was not accepted.", 401);
     const detail = await db
-      .prepare("SELECT s.action,s.hash,s.target,j.repository,j.environment FROM steps s JOIN jobs j ON j.id=s.job WHERE s.job=? AND s.n=?")
+      .prepare("SELECT s.action,s.hash,s.target,j.repository,j.domain,j.environment FROM steps s JOIN jobs j ON j.id=s.job WHERE s.job=? AND s.n=?")
       .bind(asked.job, asked.n)
-      .first<{ action: string; hash: string; target: string; repository: string; environment: string }>();
+      .first<{ action: string; hash: string; target: string; repository: string; domain: string; environment: string }>();
     // The text holds a random ID, so this hash exists only if this change went through.
     const evidence = await sha256(asked.text);
     const mine = " AND EXISTS(SELECT 1 FROM spaces WHERE id=? AND evidence=?)";
     const [logged, , approved] = await db.batch([
       await change(db, row, {
         json: row.data,
-        event: [
-          "Approved " + detail!.action,
-          detail!.repository,
-          detail!.environment,
-          "commit " + detail!.target,
-          "plan " + detail!.hash,
-        ].join(" · "),
+        // An engagement names no commit: what was signed is its charter.
+        event:
+          detail!.action === "run-engagement"
+            ? ["Approved engagement", detail!.domain, "plan " + detail!.hash].join(" · ")
+            : [
+                "Approved " + detail!.action,
+                detail!.repository,
+                detail!.environment,
+                "commit " + detail!.target,
+                "plan " + detail!.hash,
+              ].join(" · "),
         actor: "account",
         evidence,
       }),

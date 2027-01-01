@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
-  ArrowUpRight,
   CaretDown,
   MagnifyingGlass,
 } from "@phosphor-icons/react";
@@ -13,6 +12,7 @@ import { describe } from "../../../packages/reports/normalize.ts";
 import { cleanCopy, levels, place, plural, type Sync } from "./lib.ts";
 import { Findings, Level } from "./parts.tsx";
 import { InteractiveConstellation } from "./constellation.tsx";
+import { ScanRepo } from "./scan.tsx";
 import {
   prefersReducedMotion,
   useFlipList,
@@ -20,12 +20,11 @@ import {
 } from "./motion.ts";
 
 const goals = ["Prioritize release risk", "Inspect conflicting evidence"];
-const severities = ["Critical", "Warning", "Note", "Unrated"] as const;
 const severityLabel = (f: Finding) => levels[f.level] ?? "Unrated";
 
 /**
  * DPR-scaled 2D Canvas radial arc gauge visualizing live severity distribution
- * (Fey / Wiz dark analytics aesthetic, zero inline styles for CSP 'self').
+ * (Auro / Pryma dark analytics aesthetic, zero inline styles for CSP 'self').
  */
 function SeverityRingChart({
   findings,
@@ -45,7 +44,7 @@ function SeverityRingChart({
     const ctx = canvas.getContext?.("2d");
     if (!ctx) return;
 
-    const size = canvas.clientWidth || 132;
+    const size = canvas.clientWidth || 138;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = Math.floor(size * dpr);
     canvas.height = Math.floor(size * dpr);
@@ -60,7 +59,7 @@ function SeverityRingChart({
     const segments = [
       { key: "error", count: errorCount, color: "#fb7185" },
       { key: "warning", count: warningCount, color: "#fbbf24" },
-      { key: "note", count: noteCount, color: "#60a5fa" },
+      { key: "note", count: noteCount, color: "#38bdf8" },
     ].filter((s) => s.count > 0);
 
     const gap = segments.length > 1 ? 0.14 : 0;
@@ -69,7 +68,6 @@ function SeverityRingChart({
     const draw = (progress: number) => {
       ctx.clearRect(0, 0, size, size);
 
-      // Matte recessed background ring
       ctx.beginPath();
       ctx.arc(cx, cy, radius, 0, Math.PI * 2);
       ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
@@ -84,7 +82,7 @@ function SeverityRingChart({
           ctx.beginPath();
           ctx.arc(cx, cy, radius, angle, angle + span);
           ctx.strokeStyle = seg.color;
-          ctx.globalAlpha = isHot ? 1 : 0.35;
+          ctx.globalAlpha = isHot ? 1 : 0.32;
           ctx.lineWidth = activeLevel === seg.key ? thickness + 2 : thickness;
           ctx.lineCap = "round";
           ctx.stroke();
@@ -161,6 +159,7 @@ export function Review({
     ["Note", "Note", noteCount],
     ...(unratedCount > 0 ? ([["Unrated", "Unrated", unratedCount]] as const) : []),
   ] as const;
+
   const decided = (id: string) => decisions.find((d) => d.id === id);
   const pending = run?.drafts.filter((d) => !decided(d.id)) ?? [];
   const q = query.trim().toLowerCase();
@@ -250,49 +249,35 @@ export function Review({
 
   useStaggerEntrance(
     rootRef,
-    ".xe-triage-bar, .xe-posture-card, .xe-matrix-card, .xe-trace-band",
+    ".xe-bento-command, .xe-bento-gauge, .xe-bento-quad, .xe-hotspot-bento, .xe-trace-band",
     state.report,
   );
   useFlipList(proposalsRef, pending.map((d) => d.id).join(","));
 
   return (
     <div ref={rootRef} className="xe-stack">
-      {/* Band 1: Open Project Header + Borderless Matte Triage Command Bar */}
-      <section className="xe-console-top" aria-label="Release overview">
-        <div className="xe-console-head">
-          <div>
-            <h1>{state.project}</h1>
-            <p className="xe-console-sub">
-              {plural(entries, "report entry", "report entries")} grouped into{" "}
-              {plural(findings.length, "finding")}.
-              {state.demo && " This is synthetic sample data."}
+      {/* Row 1: 3-Card Obsidian-Cobalt Hero Bento (Auro + OripioFin Layout) */}
+      <section className="xe-bento-hero-row" aria-label="Release overview">
+        {/* Card 1: Featured Atmospheric Cobalt Triage Command Card */}
+        <div className="xe-bento-command">
+          <div className="xe-command-head">
+            <div>
+              <h1>{state.project}</h1>
+              <p className="xe-console-sub">
+                {plural(entries, "report entry", "report entries")} grouped into{" "}
+                {plural(findings.length, "finding")}.
+                {state.demo && " This is synthetic sample data."}
+              </p>
+            </div>
+          </div>
+
+          {state.dropped && (
+            <p className="alert">
+              Not imported: {describe(state.dropped)}. They were not looked at,
+              so they are not fixed either.
             </p>
-          </div>
-          <div className="xe-console-links">
-            <span
-              className={
-                "xe-posture-badge " + (errorCount > 0 ? "hold" : "clear")
-              }
-            >
-              {errorCount > 0
-                ? `${errorCount} critical blocker`
-                : "Release clear"}
-            </span>
-            <a href="#console/ledger" className="text-button">
-              <span>Sealed ledger</span>
-              <ArrowUpRight weight="bold" aria-hidden="true" />
-            </a>
-          </div>
-        </div>
+          )}
 
-        {state.dropped && (
-          <p className="alert">
-            Not imported: {describe(state.dropped)}. They were not looked at, so
-            they are not fixed either.
-          </p>
-        )}
-
-        <div className="xe-triage-bar">
           {decisions.length > 0 ? (
             <p className="hint">
               Decisions have started on this report. Import a new report to run
@@ -370,57 +355,107 @@ export function Review({
             {state.engine.blocked && <a href="#console/connect">Open Connect</a>}
           </p>
         </div>
-      </section>
 
-      {/* Band 2: 2-Column Fey / Wiz Tonal Analytics Bento */}
-      <section className="xe-analytics-grid" aria-label="Release telemetry">
-        <div className="xe-posture-card">
-          <div className="xe-posture-head">
+        {/* Card 2: Optical Radial Severity Gauge */}
+        <div className="xe-bento-gauge">
+          <div className="xe-bento-card-head">
             <h2>Release Posture</h2>
-            <p className="xe-matrix-sub">
-              Deduplicated from {entries} raw scanner alerts
-            </p>
+            <span className="xe-ratio-chip">
+              {entries} -&gt; {findings.length}
+            </span>
           </div>
-
-          <div className="xe-posture-body">
+          <div className="xe-gauge-center">
             <SeverityRingChart
               findings={findings}
               activeLevel={activeRingLevel}
             />
-
-            <div className="xe-stat-grid">
-              <a href="#findings-title" className="xe-stat-tile">
-                <span className="xe-stat-label">Unique findings</span>
-                <strong className="xe-stat-num">{findings.length}</strong>
-                <span className="xe-stat-note">{entries} raw entries</span>
-              </a>
-              <a href="#findings-title" className="xe-stat-tile">
-                <span className="xe-stat-label">Critical &amp; warnings</span>
-                <strong className="xe-stat-num">
-                  {errorCount + warningCount}
-                </strong>
-                <span className="xe-stat-note">
-                  {errorCount} critical, {warningCount} warn
-                </span>
-              </a>
-              <a href="#decide-title" className="xe-stat-tile">
-                <span className="xe-stat-label">Awaiting review</span>
-                <strong className="xe-stat-num">{pending.length}</strong>
-                <span className="xe-stat-note">
-                  {run ? "sign-off needed" : "run to generate"}
-                </span>
-              </a>
-              <a href="#console/tickets" className="xe-stat-tile">
-                <span className="xe-stat-label">Open tickets</span>
-                <strong className="xe-stat-num">{openTickets}</strong>
-                <span className="xe-stat-note">
-                  {tickets.length} tracked total
-                </span>
-              </a>
-            </div>
+          </div>
+          <div className="xe-gauge-legend">
+            <button
+              type="button"
+              aria-label={`Filter Critical (${errorCount})`}
+              className={"xe-leg-item" + (level === "Critical" ? " active" : "")}
+              onClick={() =>
+                setLevel((prev) => (prev === "Critical" ? "" : "Critical"))
+              }
+            >
+              <i className="crit" aria-hidden="true" />
+              <span>Critical</span>
+              <b>{errorCount}</b>
+            </button>
+            <button
+              type="button"
+              aria-label={`Filter Warning (${warningCount})`}
+              className={"xe-leg-item" + (level === "Warning" ? " active" : "")}
+              onClick={() =>
+                setLevel((prev) => (prev === "Warning" ? "" : "Warning"))
+              }
+            >
+              <i className="warn" aria-hidden="true" />
+              <span>Warning</span>
+              <b>{warningCount}</b>
+            </button>
+            <button
+              type="button"
+              aria-label={`Filter Note (${noteCount})`}
+              className={"xe-leg-item" + (level === "Note" ? " active" : "")}
+              onClick={() =>
+                setLevel((prev) => (prev === "Note" ? "" : "Note"))
+              }
+            >
+              <i className="note" aria-hidden="true" />
+              <span>Note</span>
+              <b>{noteCount}</b>
+            </button>
           </div>
         </div>
 
+        {/* Card 3: Auro-Style 2x2 Inset Micro-Squares */}
+        <div className="xe-bento-quad">
+          <div className="xe-bento-card-head">
+            <h2>Triage Metrics</h2>
+            <a href="#console/ledger" className="text-button">
+              Ledger
+            </a>
+          </div>
+          <div className="xe-stat-grid">
+            <a href="#findings-title" className="xe-stat-tile">
+              <span className="xe-stat-label">Unique findings</span>
+              <strong className="xe-stat-num">{findings.length}</strong>
+              <span className="xe-stat-note">{entries} raw entries</span>
+            </a>
+            <a href="#findings-title" className="xe-stat-tile">
+              <span className="xe-stat-label">Crit &amp; warn</span>
+              <strong className="xe-stat-num">
+                {errorCount + warningCount}
+              </strong>
+              <span className="xe-stat-note">
+                {errorCount} crit, {warningCount} warn
+              </span>
+            </a>
+            <a href="#decide-title" className="xe-stat-tile">
+              <span className="xe-stat-label">Awaiting you</span>
+              <strong className="xe-stat-num">{pending.length}</strong>
+              <span className="xe-stat-note">
+                {run ? "sign-off needed" : "run to draft"}
+              </span>
+            </a>
+            <a href="#console/tickets" className="xe-stat-tile">
+              <span className="xe-stat-label">Open tickets</span>
+              <strong className="xe-stat-num">{openTickets}</strong>
+              <span className="xe-stat-note">
+                {tickets.length} tracked total
+              </span>
+            </a>
+          </div>
+        </div>
+      </section>
+
+      {/* Optional Upstream Repo-Link Scanner (shown when runner accounts enabled) */}
+      {state.accounts && <ScanRepo state={state} sync={sync} />}
+
+      {/* Row 2: Interactive Vertical Optical Column Chart & Synced Hotspots */}
+      <section aria-label="Release telemetry">
         <InteractiveConstellation
           findings={findings}
           hoveredId={hoveredId}
@@ -521,7 +556,7 @@ export function Review({
         </section>
       )}
 
-      {/* High-Speed Findings Ledger */}
+      {/* Row 3: Full-Width Findings Ledger */}
       <section className="xe-section" aria-labelledby="findings-title">
         <div className="xe-toolbar">
           <div className="xe-findings-head">

@@ -27,7 +27,7 @@ type Info = {
   version: number;
   fixes: Fix[];
   runners: { id: string; name: string; seen: number | null }[];
-  jobs: { id: string; kind: string; repository: string; status: string; steps: Step[] }[];
+  jobs: { id: string; kind: string; repository: string; domain: string; status: string; steps: Step[] }[];
 };
 const post = (step: string, body: object) => request(step, body);
 const open = ["queued", "running", "unknown"];
@@ -121,7 +121,8 @@ export function Runners({ state, busy: working, sync }: { state: View; busy: boo
   };
   // A code works once. When a new runner appears, it has been used.
   const unused = code && info.runners.length === known;
-  const waiting = info.jobs.filter((j) => open.includes(j.status));
+  // An engagement waits for its passkey where it was made, in Engage.
+  const waiting = info.jobs.filter((j) => open.includes(j.status) && j.kind !== "engagement");
   const past = info.jobs.filter((j) => !open.includes(j.status)).slice(0, 5);
   return (
     <section className="xe-connect-card" aria-labelledby="runner-title">
@@ -208,6 +209,15 @@ export function Runners({ state, busy: working, sync }: { state: View; busy: boo
             one a second, only to that host. First it checks that the site is
             yours, every time. It never tries to break in.
           </p>
+          <ol className="steps" aria-label="Live probing">
+            <li>Add the site below.</li>
+            <li>Show that it is yours: a TXT record or a file, shown once it is added.</li>
+            <li>
+              Pair a runner above, list the host under a project&apos;s <code>site</code> in{" "}
+              <code>projects.json</code> on that machine, and run <code>xenon runner start</code>.
+            </li>
+            <li>Press Probe now. Results appear one by one while it checks.</li>
+          </ol>
           {info.sites.map((s) => {
             const wrong = s.results.filter((r) => r.ok === false).length;
             // Jobs come newest first: the latest check started here, open or not.

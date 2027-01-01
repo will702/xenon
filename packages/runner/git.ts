@@ -84,11 +84,13 @@ export async function openRepo(dir: string, source: string, o: { token?: Token }
   return {
     dir,
     /** Read a branch, tag or HEAD from the source. Returns the commit it points to now. */
-    async fetch(ref = "HEAD") {
+    async fetch(ref = "HEAD", o: { depth?: number } = {}) {
       if (!/^[\w][\w./-]{0,200}$/.test(ref)) throw Error("That branch name is not valid.");
       const to = "refs/xenon/fetched/" + crypto.randomUUID();
+      // A scan needs one commit, not the whole history.
+      const depth = o.depth && Number.isInteger(o.depth) && o.depth > 0 ? ["--depth=" + o.depth] : [];
       await git(
-        ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", source, "+" + ref + ":" + to],
+        ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head", ...depth, source, "+" + ref + ":" + to],
         { ms: 10 * 60000, env: { ...env(), ...signed(source) } },
       );
       return commitId(to);

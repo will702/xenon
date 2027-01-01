@@ -17,6 +17,7 @@ export function harness(extra: object = {}) {
       truncated: false,
     }),
     delete: (keys: string[]) => keys.forEach((k) => uploads.delete(k)),
+    get: (key: string) => (uploads.has(key) ? { text: async () => uploads.get(key) } : undefined),
   } as unknown as R2Bucket;
   const env = {
     DB,
