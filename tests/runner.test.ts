@@ -1575,3 +1575,85 @@ it("gives triage site results as context, with hosts as aliases, and keeps a fix
   expect(JSON.parse(fixRow.probe)).toEqual({ path: "/total?x=1", absent: "leak" });
   expect((await read(await w.web.go("jobs"))).jobs.some((j: any) => j.kind === "set-probe")).toBe(false);
 });
+/** Paste a link: the runner fetches, scans and hands over a report. */
+async function scanning(files: Record<string, string> = { "config.js": 'const key = "AKIAQYLPMN5HHHFPZAM2";\n' }) {
+  const s = await setup();
+  const src = join(s.top, "pasted");
+  mkdirSync(src);
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(src, name), text);
+  sh(src, "init", "-q");
+  sh(src, "add", "-A");
+  sh(src, "commit", "-qm", "one");
+  const asked: string[] = [];
+  // Stands in for the network: the pasted address leads to the folder above.
+  const fetchRepo = async (url: string, ref: string) => {
+    asked.push(url + " " + ref);
+    const repo = await openRepo(join(s.top, "scan-copy"), src);
+    const commit = await repo.fetch(ref);
+    return { commit, work: await repo.work(commit) };
+  };
+  const fake = async (name: string) => ({
+    tool: { driver: { name } },
+    results: [{ ruleId: name + "-rule", level: "error", message: { text: "Found by " + name }, locations: [{ physicalLocation: { artifactLocation: { uri: "config.js" }, region: { startLine: 1 } } }] }],
+  });
+  const boss = (scan?: Parameters<typeof supervisor>[0]["scanning"]) =>
+    supervisor({ me: s.me, call: s.call, home: s.home, projects: s.projects, scanning: scan ?? { fetch: fetchRepo, scan: fake as never }, log: () => {} });
+  const ask = (body: object) => s.web.go("jobs/scan-repo", body);
+  const state = async () => read(await s.web.go("state"));
+  return { s, src, asked, fetchRepo, boss, ask, state };
+}
+it("scans a pasted repository: the first scan becomes the report, the next a follow-up", async () => {
+  const t = await scanning();
+  const r = t.boss();
+  const first = await read(await t.ask({ url: "https://github.com/org/shop.git/", scanners: ["gitleaks", "checkov"] }));
+  // Paired but it has not asked for work yet, so the web says it looks offline.
+  expect(first).toMatchObject({ again: false, runner: { name: "laptop", online: false } });
+  // A second click while it waits gets the same scan back.
+  expect((await read(await t.ask({ url: "https://github.com/org/shop", scanners: ["gitleaks", "checkov"] }))).job).toBe(first.job);
+  await r.once();
+  expect(t.asked).toEqual(["https://github.com/org/shop HEAD"]);
+  const [job] = (await t.s.jobs()).filter((j) => j.kind === "scan-repo");
+  expect(job.status).toBe("done");
+  expect(job.steps[0].output).toMatch(/^Scanned https:\/\/github\.com\/org\/shop at [0-9a-f]{12}: 2 results from gitleaks, checkov, kept as a new report\.$/);
+  let s = await t.state();
+  expect(s.demo).toBe(false);
+  expect(s.findings.map((f: any) => f.tool).sort()).toEqual(["checkov", "gitleaks"]);
+  expect(s.history[0].event).toContain("scan of https://github.com/org/shop");
+  // The next scan keeps the report and its decisions, and comes in as a follow-up.
+  await t.ask({ url: "https://github.com/org/shop", ref: "HEAD", scanners: ["gitleaks"] });
+  await r.once();
+  s = await t.state();
+  expect(s.findings).toHaveLength(2);
+  expect(s.after.map((f: any) => f.tool)).toEqual(["gitleaks"]);
+  expect((await t.s.jobs()).find((j) => j.kind === "scan-repo").steps[0].output).toContain("kept as a follow-up");
+});
+it("takes only public https repositories, from a signed-in person, for a runner that exists", async () => {
+  const t = await scanning();
+  for (const url of ["http://github.com/org/shop", "https://localhost/org/shop", "/home/user/secret", "https://github.com/org", "https://github.com/org/shop?x=1", "https://10.0.0.1/org/shop", "https://github.com/../etc"])
+    expect((await t.ask({ url })).status, url).toBe(400);
+  const { key } = await read(await t.s.web.go("key", { version: (await t.state()).version }));
+  const asKey = await t.s.h.app.request("http://localhost/api/jobs/scan-repo", { method: "POST", body: JSON.stringify({ url: "https://github.com/org/shop" }), headers: { "content-type": "application/json", authorization: "Bearer " + key } }, t.s.h.env);
+  expect(asKey.status).toBe(401);
+  for (const actor of ["client", "owner", "runner", "agent:triage"] as const) expect(allowed(actor, "scan-repo"), actor).toBe(false);
+  // Whatever the server asks, the runner fetches no folder of its own machine.
+  const r = t.boss({ scan: (async () => ({ tool: { driver: { name: "x" } }, results: [] })) as never });
+  const job = (await create(t.s.h.env.DB, t.s.me.space, { kind: "scan-repo", repository: "", domain: "", environment: "", steps: [{ action: "scan-repo", plan: JSON.stringify({ url: t.src, mode: "auto" }) }], ms: 3600000, runner: t.s.me.id }))!;
+  await r.once();
+  const step = t.s.h.db.prepare("SELECT status,output FROM steps WHERE job=?").get(job) as { status: string; output: string };
+  expect(step.status).toBe("failed");
+  expect(step.output).toContain("https address");
+  // Without a runner there is nobody to scan.
+  expect((await t.s.web.go("jobs/revoke", { id: t.s.me.id })).status).toBe(200);
+  const none = await t.ask({ url: "https://github.com/org/shop" });
+  expect(none.status).toBe(409);
+  expect((await read(none)).error).toContain("needs a runner");
+});
+it.skipIf(await available())("scans a pasted repository with Gitleaks in the sandbox, and the key never leaves", async () => {
+  const t = await scanning();
+  const r = t.boss({ fetch: t.fetchRepo });
+  await t.ask({ url: "https://github.com/org/shop", scanners: ["gitleaks"] });
+  await r.once();
+  const s = await t.state();
+  expect(s.findings.map((f: any) => [f.tool, f.rule, f.path])).toEqual([["gitleaks", "aws-access-token", "config.js"]]);
+  expect(JSON.stringify(s)).not.toContain("AKIAQYLPMN5HHHFPZAM2");
+}, 300000);

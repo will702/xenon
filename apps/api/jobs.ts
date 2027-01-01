@@ -5,6 +5,7 @@ import { z } from "zod";
 import { gate } from "../../packages/policy/index.ts";
 import { cancel, create, prepare, sweep } from "../../packages/jobs/index.ts";
 import { probe } from "../../packages/runner/probe.ts";
+import { repoUrl } from "../../packages/runner/repo-url.ts";
 import { charter, charterText } from "../../packages/runner/charter.ts";
 /** The commit an approval names when there is none. */
 const none = "0".repeat(40);
@@ -328,6 +329,39 @@ jobs.all("/:step?", async (c) => {
     if (!sitesOn(c.env)) throw refuse("This server checks no sites.");
     const { host } = z.object({ host: z.string().trim().toLowerCase().max(253).refine(isHost, "Give a public host name.") }).parse(body);
     return c.json(await startCheck(db, row.id, host, now));
+  }
+  if (step === "scan-repo") {
+    const input = z
+      .object({
+        url: z.string().max(400),
+        ref: z.string().trim().regex(/^[\w][\w./-]{0,200}$/, "That branch name is not valid.").optional(),
+        mode: z.enum(["auto", "import", "follow-up"]).default("auto"),
+        scanners: z.array(z.enum(["semgrep", "gitleaks", "trivy", "checkov", "osv-scanner"])).min(1).max(5).optional(),
+      })
+      .parse(body);
+    let url: string;
+    try {
+      url = repoUrl(input.url);
+    } catch (e) {
+      throw refuse((e as Error).message);
+    }
+    // The runner that asked for work most recently: it is the one most likely to be running.
+    const runner = await db
+      .prepare("SELECT id,name,seen FROM runners WHERE space=? ORDER BY seen DESC LIMIT 1")
+      .bind(row.id)
+      .first<{ id: string; name: string; seen: number | null }>();
+    if (!runner) throw refuse("Scanning needs a runner. Pair one under Connect and run xenon runner start.", 409);
+    const plan = JSON.stringify({ url, ...(input.ref ? { ref: input.ref } : {}), mode: input.mode, ...(input.scanners ? { scanners: input.scanners } : {}) });
+    const job = await create(db, row.id, {
+      kind: "scan-repo", repository: url, domain: "", environment: "",
+      steps: [{ action: "scan-repo", plan }], ms: 2 * 3600000, runner: runner.id, alone: true,
+    }, now);
+    const open = job ?? (await db
+      .prepare("SELECT j.id FROM jobs j JOIN steps s ON s.job=j.id AND s.n=0 WHERE j.space=? AND j.kind='scan-repo' AND j.status IN ('queued','running','unknown') AND s.plan=?")
+      .bind(row.id, plan)
+      .first<{ id: string }>())?.id;
+    if (!open) throw refuse("The scan could not be started. Try again.", 409);
+    return c.json({ job: open, again: !job, runner: { name: runner.name, online: now - (runner.seen ?? 0) < quiet } });
   }
   if (step === "set-probe") {
     if (!sitesOn(c.env)) throw refuse("This server checks no sites.");

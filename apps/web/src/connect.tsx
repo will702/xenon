@@ -5,6 +5,7 @@ import { Engine } from "./engine.tsx";
 import { Runners } from "./runners.tsx";
 import { Engage } from "./engage.tsx";
 import { Hooks } from "./hooks.tsx";
+import { Integrations } from "./integrations.tsx";
 import type { View } from "../../../packages/shared/state.ts";
 
 export function Connect({
@@ -69,7 +70,8 @@ node apps/cli/main.ts analyze`}
       <Account state={state} sync={sync} />
       {state.accounts && <Runners state={state} busy={!!busy} sync={sync} />}
       {state.accounts && <Engage state={state} busy={!!busy} sync={sync} />}
-      {state.accounts && <Hooks />}
+      {state.accounts && <Integrations state={state} sync={sync} />}
+      {state.accounts && <Hooks state={state} sync={sync} />}
       <Engine state={state} busy={busy} sync={sync} />
     </>
   );

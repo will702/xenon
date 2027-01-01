@@ -230,7 +230,7 @@ DOMAIN=xenon.contoh.id docker compose --profile https up -d --build
 | `RATE_LIMIT`, `RATE_PERIOD` | `30`, `60` | Batas POST per IP per periode (detik) |
 | `RUNNER_RATE_LIMIT` | `300` | Batas terpisah untuk `/api/runner/*`, karena runner menghubungi server setiap beberapa detik dari IP yang biasanya sama dengan peramban pemiliknya. Di Cloudflare: binding `RUNNER_LIMIT` |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | kosong | Satu kunci Gemini untuk seluruh server |
-| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`), `tickets` mengirim tiket yang disetujui ke pelacak lewat runner (perlu `jobs`) |
+| `XENON_FEATURES` | kosong | `providers` mengizinkan kunci model milik pengguna, `custom-url` menambah alamat kompatibel OpenAI, `accounts` mengaktifkan passkey, `checkpoints` menerbitkan catatan, `jobs` mengizinkan runner dan persetujuan push (perlu `accounts`), `sites` mengizinkan pemeriksaan situs produksi (perlu `jobs`), `infra` mengizinkan perubahan infrastruktur lewat Terraform (perlu `jobs`), `webhooks` mengirim kabar ke Slack, Discord atau alamat sendiri (perlu `accounts` dan `XENON_SECRET`), `tickets` mengirim tiket yang disetujui ke pelacak lewat runner (perlu `jobs`), `integrations` menghubungkan pelacak dan sumber temuan langsung di web, dengan token disimpan tersegel di server (perlu `accounts` dan `XENON_SECRET`) |
 | `XENON_SECRET` | kosong | Mengenkripsi kunci pengguna di kuki, minimal 32 karakter. Tanpa ini `providers` tetap mati. Menggantinya membuat kunci tersimpan tidak bisa dibuka lagi |
 | `XENON_ORIGIN` | kosong, atau `https://DOMAIN` | Alamat persis situs, wajib untuk `accounts` dan semua fitur di atasnya. Bila kosong dan `DOMAIN` diisi, server memakai `https://DOMAIN`. Server memberi peringatan saat mulai bila `accounts` aktif tanpa alamat ini. Di komputer sendiri pakai `http://localhost:8787`, bukan `127.0.0.1` |
 
@@ -295,6 +295,14 @@ Kode keluar 3 berarti tidak ada checkpoint yang mencakup catatan itu: masih baru
 Gunakan data sintetis yang telah disamarkan. Lihat [contoh awal](fixtures/before.json) dan [lanjutan](fixtures/after.json). Dukungan SARIF 2.1.0 dibatasi hingga 8 runs, 200 hasil dan 1 MiB per permintaan JSON termasuk pembungkus. Laporan dari alat sungguhan (CodeQL, Semgrep, Trivy, ZAP, Nuclei; lihat [contoh](fixtures/samples/README.md)) dinormalkan dulu di web, CLI dan MCP, sehingga berkas yang lebih besar tetap bisa masuk: dipakai lokasi pertama (juga lewat `artifactLocation.index`), aturan dan pesan diambil dari definisi aturan bila hasilnya tidak menyebutnya, hasil tanpa lokasi masuk dengan tempat `(no location)`, dan bila lebih dari 200 hasil atau 8 runs, yang paling parah disimpan. Jumlah dan alasan yang dibuang tampil di web, CLI dan MCP. Run yang kehilangan hasil tidak dihitung sebagai bukti cakupan, jadi temuan yang terpotong tidak pernah tampak sudah diperbaiki. Laporan yang sudah sesuai menghasilkan temuan dan kunci yang sama seperti sebelumnya. Setiap hasil memerlukan aturan, pesan dan nama alat pada run. Kunci kelompok memadukan alat, aturan, lokasi dan primaryLocationLineHash bila tersedia. Alternatifnya memakai nomor baris dan pesan. Bandingkan laporan dengan cakupan yang sama. Perubahan jalur atau format dapat menghasilkan perbedaan semu.
 
 Satu ruang demo menyimpan satu laporan aktif dan satu pembanding. R2 menyimpan salinan terstruktur dengan penyamaran dasar. D1 menyimpan keadaan, keputusan, penolakan terakhir (maksimal 50) dan riwayat. Kuki merupakan akses pemilik ruang demo, tanpa pengelolaan identitas organisasi. Ruang milik akun tidak kedaluwarsa dan dihapus lewat **Connect**. Kedaluwarsa membatasi akses, data tersimpan hingga dibersihkan operator. Jangan gunakan data pelanggan. Batasi biaya model di akun penyedia sebelum membuka demo.
+
+### Scan dari link
+
+Di **Review**, kotak **Scan a repository**: tempel alamat repositori (`https://github.com/org/repo`, GitLab, atau host `https://` publik lain), pilih branch bila perlu, lalu **Scan**. Runner yang terakhir aktif mengambil satu commit (clone dangkal) ke salinannya sendiri, memindainya dengan Semgrep, Gitleaks, Trivy dan Checkov di sandbox dengan jaringan mati, lalu menyerahkan SARIF-nya. Scan pertama menggantikan data contoh sebagai laporan aktif; scan berikutnya menjadi follow-up, sehingga keputusan tetap ada. Pemindai yang gagal dilewati dan disebutkan. Perlu `XENON_FEATURES=accounts,jobs`, akun passkey, dan `xenon runner start` yang berjalan. Repositori private perlu `XENON_GIT_TOKEN` untuk host-nya di komputer runner. Runner hanya mau mengambil alamat `https://` di host publik, tidak pernah folder di komputernya sendiri, apa pun yang diminta server.
+
+### Pemindaian otomatis dari CI
+
+`.github/workflows/xenon-scan.yml` memindai repositori ini dengan Semgrep di setiap push ke `main` dan mengirim hasilnya ke Xenon sebagai follow-up, tanpa upload manual. Isi secret `XENON_KEY` (kunci klien dari **Connect** › **Create key**, sebaiknya di ruang kerja akun passkey karena ruang tamu kedaluwarsa) dan variabel `XENON_URL` di pengaturan repositori. Jalankan sekali dengan tangan (**Actions** › **Xenon scan** › **Run workflow**, mode `import`) supaya hasil pertama menjadi laporan aktif; setelah itu setiap push hanya menambah follow-up dan tidak menghapus keputusan. Tanpa `XENON_URL` workflow ini dilewati.
 
 ## CLI dan MCP
 
@@ -388,6 +396,10 @@ XENON_GITLAB_READ_TOKEN=… node apps/cli/main.ts pull gitlab https://gitlab.exa
 ```
 
 Artefak boleh berupa SARIF atau laporan keamanan GitLab (`gl-*-report.json`). Dari laporan GitLab hanya kolom yang dikenal yang dibaca; potongan kode berisi rahasia dari secret detection tidak pernah disentuh.
+
+### Integrasi di web
+
+Dengan `XENON_FEATURES=accounts,integrations` dan `XENON_SECRET`, bagian **Integrations** di **Connect** menghubungkan GitHub Issues, Jira Cloud dan Linear untuk tiket, serta GitHub dan GitLab untuk temuan, tanpa runner. Token disimpan tersegel di server, hanya dipakai untuk yang Anda mulai dari web, dan tidak pernah ditampilkan lagi; beri setiap token akses sesempit mungkin. Di **Tickets**, pilih pelacaknya lalu **Send to tracker**. Bila jawaban pelacak hilang di tengah jalan, tiket berstatus belum dikonfirmasi sampai Anda menekan **Check again**, sehingga tidak pernah dibuat dua kali. **Pull as follow-up** dan **Pull as new report** menarik temuan lalu mengimpornya seperti berkas biasa. Ini mengubah prinsip awal bahwa server tidak memegang akses ke pelacak; pelacak lewat runner di bawah tetap tersedia.
 
 ### Mengirim tiket ke pelacak
 

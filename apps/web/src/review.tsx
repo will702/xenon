@@ -1,4 +1,5 @@
 import { describe } from "../../../packages/reports/normalize.ts";
+import { ScanRepo } from "./scan.tsx";
 import { useEffect, useRef, useState } from "react";
 import type { View } from "../../../packages/shared/state.ts";
 import type { Finding } from "../../../packages/reports/index.ts";
@@ -92,6 +93,7 @@ export function Review({
           </p>
         )}
       </div>
+      {state.accounts && <ScanRepo state={state} sync={sync} />}
 
       <section className="agent" aria-labelledby="agent-title">
         <h2 id="agent-title">Agent analysis</h2>
